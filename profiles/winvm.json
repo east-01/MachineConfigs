@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "id": "winvm",
+  "identity": {
+    "hostname": "winvm",
+    "intended_dns_name": "winvm.lan",
+    "model_family": "Virtual Machine",
+    "processor": "Virtual Processor",
+    "architecture": "x86",
+    "operating_system": "Windows 11",
+    "enrollment_binding": null
+  },
+  "application_groups": ["core", "dev", "remote-access"],
+  "application_includes": ["xcode"],
+  "application_excludes": [],
+  "configuration_groups": ["wireguard"],
+  "configuration_includes": ["bash.example", "smb.storage", "ssh.authorized_keys", "ssh.config", "zsh.example"],
+  "configuration_excludes": []
+}

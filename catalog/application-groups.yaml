@@ -1,0 +1,66 @@
+core:
+- onepassword
+- onepassword-cli
+- firefox
+core-expanded:
+- obsidian
+dev:
+- git
+- vscode
+- node-24
+- python-3.13
+- uv
+dev-expanded:
+- aws-cli
+- docker-desktop
+- helm
+- cmake
+- graphviz
+- java-17
+- dotnet-sdk-8
+win-essentials:
+- chocolatey
+homelab-administration:
+- aws-cli
+- helm
+- minikube
+- wireguard
+- wireshark
+remote-access:
+- rustdesk
+- wireguard
+kubernetes-infrastructure:
+- helm
+- minikube
+- aws-cli
+engineering-cad:
+- freecad
+- blender
+- audacity
+3d-printing:
+- creality-print
+- orcaslicer
+- anycubicslicernext
+gaming:
+- steam
+- epic-games-launcher
+gaming-expanded:
+- prism-launcher
+- roblox
+- wizard101
+streaming-recording:
+- streamlabs
+- elgato-stream-deck
+- elgato-4k-capture-utility
+win-utils:
+- logitech-ghub
+- signalrgb
+- amd-software
+- nvidia-control-panel
+win-dev:
+- visual-studio-build-tools
+- wsl-ubuntu
+- arduino-ide
+- unity-hub
+- miktex
+- strawberry-perl

@@ -1,0 +1,30 @@
+# Application IDs are logical; mappings are platform-specific.
+applications:
+  epic-games-launcher:
+    windows: winget@EpicGames.EpicGamesLauncher
+    macos: https://launcher.epicgames.com/
+    linux: https://launcher.epicgames.com/
+  minecraft-launcher:
+    windows: winget@Mojang.MinecraftLauncher
+    macos: https://www.minecraft.net/download
+    linux: https://www.minecraft.net/download
+  prism-launcher:
+    windows: winget@PrismLauncher.PrismLauncher
+    macos: homebrew-cask@prismlauncher
+    linux: apt@prismlauncher
+  roblox:
+    windows: winget@Roblox.Roblox
+    macos: https://www.roblox.com/download
+    linux: null
+  steam:
+    windows: winget@Valve.Steam
+    macos: homebrew-cask@steam
+    linux: apt@steam-installer
+  ubisoft-connect:
+    windows: winget@Ubisoft.Connect
+    macos: null
+    linux: null
+  wizard101:
+    windows: https://www.wizard101.com/game/how-to-download
+    macos: https://www.wizard101.com/game/download-mac
+    linux: null

@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "MachineConfigs profile",
+  "type": "object",
+  "required": ["schema_version", "id", "identity"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "id": {"type": "string", "pattern": "^[a-z0-9-]+$"},
+    "identity": {"type": "object", "required": ["hostname", "architecture", "operating_system"], "properties": {"hostname": {"type": "string"}, "architecture": {"type": "string"}, "operating_system": {"enum": ["macos", "windows", "linux"]}, "enrollment_binding": {"type": ["string", "null"]}}},
+    "application_groups": {"type": "array", "items": {"type": "string"}},
+    "application_includes": {"type": "array", "items": {"type": "string"}},
+    "application_excludes": {"type": "array", "items": {"type": "string"}},
+    "configuration_groups": {"type": "array", "items": {"type": "string"}},
+    "configuration_includes": {"type": "array", "items": {"type": "string"}},
+    "configuration_excludes": {"type": "array", "items": {"type": "string"}}
+  },
+  "not": {"anyOf": [{"required": ["roles"]}, {"required": ["modules"]}]},
+  "additionalProperties": true
+}

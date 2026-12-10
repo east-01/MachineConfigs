@@ -1,0 +1,43 @@
+schema_version: 1
+configurations:
+  powershell.kubectl-tools:
+    windows:
+      source: windows/powershell/profile/kubectl-tools.ps1
+      kind: powershell-profile-snippet
+      order: 10
+
+  powershell.history-tools:
+    windows:
+      source: windows/powershell/profile/history-tools.ps1
+      kind: powershell-profile-snippet
+      order: 20
+
+  powershell.bpexec:
+    windows:
+      source: windows/powershell/profile/bpexec.ps1
+      kind: powershell-profile-snippet
+      order: 30
+
+  powershell.watch:
+    windows:
+      source: windows/powershell/profile/watch.ps1
+      kind: powershell-profile-snippet
+      order: 40
+
+  powershell.base64-tools:
+    windows:
+      source: windows/powershell/profile/base64-tools.ps1
+      kind: powershell-profile-snippet
+      order: 50
+
+  powershell.file-editing:
+    windows:
+      source: windows/powershell/profile/file-editing.ps1
+      kind: powershell-profile-snippet
+      order: 60
+
+  powershell.windows-path-tools:
+    windows:
+      source: windows/powershell/profile/windows-path-tools.ps1
+      kind: powershell-profile-snippet
+      order: 70

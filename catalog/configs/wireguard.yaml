@@ -1,0 +1,72 @@
+schema_version: 1
+# The TalosVPN tunnel and its endpoint switching, for every installation.
+# `common:` holds OS-independent settings; each OS spec names the kind its
+# consumer implements. A profile may override the keys allowed for the kind
+# through `configuration_settings` (see docs/specs/wireguard-endpoint-switching.md).
+configurations:
+  wireguard.talos-tunnel:
+    common:
+      tunnel_name: TalosVPN            # wg-quick limit: 15 characters
+      endpoint_host: vpn.wg.emullen.net
+      endpoint_port: 51821
+      allowed_ips:
+        - 10.8.0.0/24
+        - 10.13.0.0/24
+      keepalive_seconds: 25
+    macos:
+      kind: wireguard-client-tunnel
+      source:
+        type: onepassword-field
+        vault: MachineConfigs
+        item: wireguard_server
+        field: public_key
+      requires:
+        applications:
+          - onepassword-cli
+          - wireguard-tools
+        readiness_checks:
+          - onepassword.session
+    windows:
+      kind: wireguard-client-tunnel
+      unsupported_note: Import the TalosVPN tunnel in the WireGuard app; the configurator does not manage Windows tunnels yet.
+    linux:
+      kind: wireguard-client-tunnel
+  wireguard.endpoint-switch:
+    common:
+      tunnel: wireguard.talos-tunnel   # name, endpoint host and port come from the tunnel
+      lan_endpoint: 192.168.8.10       # split-horizon LAN answer: Talos direct
+      relay_endpoint: 149.28.74.138    # any other answer: Iris relay
+      probe_address: 10.8.0.10         # Talos inside the tunnel, used to verify a switch
+      cooldown_seconds: 20
+      verification_seconds: 12
+    macos:
+      kind: wireguard-endpoint-switch
+      requires:
+        applications:
+          - wireguard-tools
+        configurations:
+          - wireguard.talos-tunnel
+    windows:
+      kind: wireguard-endpoint-switch
+      requires:
+        applications:
+          - wireguard
+    linux:
+      kind: wireguard-endpoint-switch
+  wireguard.smb-path:
+    macos:
+      kind: readiness-check
+      check: wireguard-path
+      tunnel: wireguard.talos-tunnel
+      requires:
+        applications:
+          - wireguard-tools
+        configurations:
+          - wireguard.talos-tunnel
+          # Without root, handshake freshness comes from the switch daemon's
+          # peer-state snapshot, so the daemon must be installed first.
+          - wireguard.endpoint-switch
+      target:
+        host: 10.13.0.10
+        tcp_port: 445
+      handshake_max_age_seconds: 180

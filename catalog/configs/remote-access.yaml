@@ -1,0 +1,40 @@
+schema_version: 1
+configurations:
+  # Keep the machine reachable without a local visit: never sleep, wake for
+  # network access, and restart after a power failure. Values are per OS
+  # because each OS's power manager names settings differently.
+  power.always-on:
+    macos:
+      kind: power-settings
+      settings:
+        sleep: 0
+        womp: 1
+        autorestart: 1
+    windows:
+      kind: power-settings
+    linux:
+      kind: power-settings
+  # Turn on the OS's SSH server for the user running the configurator.
+  # Deliberately has no prerequisites: password SSH must keep working even if
+  # 1Password-backed authorized_keys are blocked, so the machine stays
+  # reachable remotely. Firewalls are reported, never changed.
+  # Only the macOS consumer exists; Windows/Linux entries record the intent
+  # and report UNSUPPORTED until their consumers are written.
+  ssh.remote-login:
+    macos:
+      kind: remote-login
+      requires:
+        readiness_checks:
+          - filevault.unattended-boot
+    windows:
+      kind: remote-login
+    linux:
+      kind: remote-login
+  # Advisory: with FileVault on, an unplanned reboot waits at the pre-boot
+  # unlock screen, so remote login is unavailable until someone unlocks the
+  # disk locally. Reported as a WARNING; never blocks and never changes FileVault.
+  filevault.unattended-boot:
+    macos:
+      kind: readiness-check
+      check: filevault-unattended-boot
+      advisory: true

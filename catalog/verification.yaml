@@ -1,0 +1,372 @@
+verification:
+  amd-software:
+    windows: null
+    macos: null
+    linux: null
+  anycubicslicernext:
+    windows: null
+    macos: null
+    linux: null
+  arduino-ide:
+    windows: null
+    macos: null
+    linux: null
+  armoury-crate:
+    windows: null
+    macos: null
+    linux: null
+  audacity:
+    windows: null
+    macos: null
+    linux: null
+  aws-cli:
+    windows:
+      status: verified
+      command: aws --version
+      evidence: https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html
+    macos:
+      status: verified
+      command: aws --version
+      evidence: https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html
+    linux:
+      status: verified
+      command: aws --version
+      evidence: https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html
+  blender:
+    windows:
+      status: verified
+      command: blender --version
+      evidence: https://www.blender.org/download/
+    macos:
+      status: verified
+      command: blender --version
+      evidence: https://www.blender.org/download/
+    linux:
+      status: verified
+      command: blender --version
+      evidence: https://www.blender.org/download/
+  chocolatey:
+    windows:
+      status: verified
+      command: choco --version
+      evidence: https://docs.chocolatey.org/en-us/choco/commands/version/
+    macos: null
+    linux: null
+  chrome:
+    windows: null
+    macos: null
+    linux: null
+  cmake:
+    windows:
+      status: verified
+      command: cmake --version
+      evidence: https://cmake.org/download/
+    macos:
+      status: verified
+      command: cmake --version
+      evidence: https://cmake.org/download/
+    linux:
+      status: verified
+      command: cmake --version
+      evidence: https://cmake.org/download/
+  corsair-icue:
+    windows: null
+    macos: null
+    linux: null
+  creality-print:
+    windows: null
+    macos: null
+    linux: null
+  docker-desktop:
+    windows: null
+    macos: null
+    linux: null
+  dotnet-sdk-8:
+    windows:
+      status: verified
+      command: dotnet --list-sdks | Select-String '^8\.'
+      evidence: https://learn.microsoft.com/en-us/dotnet/core/install/windows
+    macos:
+      status: verified
+      command: dotnet --list-sdks | grep '^8\.'
+      evidence: https://learn.microsoft.com/en-us/dotnet/core/install/macos
+    linux:
+      status: verified
+      command: dotnet --list-sdks | grep '^8\.'
+      evidence: https://learn.microsoft.com/en-us/dotnet/core/install/linux
+  elgato-4k-capture-utility:
+    windows: null
+    macos: null
+    linux: null
+  elgato-stream-deck:
+    windows: null
+    macos: null
+    linux: null
+  epic-games-launcher:
+    windows: null
+    macos: null
+    linux: null
+  firefox:
+    windows: null
+    macos: null
+    linux: null
+  freecad:
+    windows: null
+    macos: null
+    linux: null
+  git:
+    windows:
+      status: verified
+      command: git --version
+      evidence: https://git-scm.com/install/windows
+    macos:
+      status: verified
+      command: git --version
+      evidence: https://git-scm.com/install/
+    linux:
+      status: verified
+      command: git --version
+      evidence: https://git-scm.com/install/
+  graphviz:
+    windows:
+      status: verified
+      command: dot -V
+      evidence: https://graphviz.org/download/
+    macos:
+      status: verified
+      command: dot -V
+      evidence: https://graphviz.org/download/
+    linux:
+      status: verified
+      command: dot -V
+      evidence: https://graphviz.org/download/
+  helm:
+    windows:
+      status: verified
+      command: helm version --short
+      evidence: https://helm.sh/docs/intro/install/
+    macos:
+      status: verified
+      command: helm version --short
+      evidence: https://helm.sh/docs/intro/install/
+    linux:
+      status: verified
+      command: helm version --short
+      evidence: https://helm.sh/docs/intro/install/
+  java-17:
+    windows:
+      status: verified
+      command: javac --version
+      evidence: https://learn.microsoft.com/en-us/java/openjdk/download
+    macos:
+      status: verified
+      command: javac --version
+      evidence: https://learn.microsoft.com/en-us/java/openjdk/download
+    linux:
+      status: verified
+      command: javac --version
+      evidence: https://learn.microsoft.com/en-us/java/openjdk/download
+  logitech-ghub:
+    windows: null
+    macos: null
+    linux: null
+  logitech-options-plus:
+    windows: null
+    macos: null
+    linux: null
+  miktex:
+    windows: null
+    macos: null
+    linux: null
+  minecraft-launcher:
+    windows: null
+    macos: null
+    linux: null
+  minikube:
+    windows:
+      status: verified
+      command: minikube version --short
+      evidence: https://minikube.sigs.k8s.io/docs/start/
+    macos:
+      status: verified
+      command: minikube version --short
+      evidence: https://minikube.sigs.k8s.io/docs/start/
+    linux:
+      status: verified
+      command: minikube version --short
+      evidence: https://minikube.sigs.k8s.io/docs/start/
+  node-24:
+    windows:
+      status: verified
+      command: node --version
+      evidence: https://nodejs.org/en/download/package-manager/all
+    macos:
+      status: verified
+      command: node --version
+      evidence: https://nodejs.org/en/download/package-manager/all
+    linux:
+      status: verified
+      command: node --version
+      evidence: https://nodejs.org/en/download/package-manager/all
+  nvidia-control-panel:
+    windows: null
+    macos: null
+    linux: null
+  nzxt-cam:
+    windows: null
+    macos: null
+    linux: null
+  obsidian:
+    windows: null
+    macos: null
+    linux: null
+  onepassword:
+    windows: null
+    macos:
+      status: verified
+      command: brew list --cask --versions 1password
+      evidence: https://formulae.brew.sh/cask/1password
+    linux: null
+  onepassword-cli:
+    windows:
+      status: verified
+      command: op --version
+      evidence: https://developer.1password.com/docs/cli/get-started/
+    macos:
+      status: verified
+      command: op --version
+      evidence: https://developer.1password.com/docs/cli/get-started/
+    linux:
+      status: verified
+      command: op --version
+      evidence: https://developer.1password.com/docs/cli/get-started/
+  orcaslicer:
+    windows: null
+    macos: null
+    linux: null
+  prism-launcher:
+    windows: null
+    macos: null
+    linux: null
+  python-3.13:
+    windows:
+      status: verified
+      command: py -3.13 --version
+      evidence: https://www.python.org/downloads/
+    macos:
+      status: verified
+      command: python3.13 --version
+      evidence: https://www.python.org/downloads/
+    linux:
+      status: verified
+      command: python3.13 --version
+      evidence: https://www.python.org/downloads/
+  roblox:
+    windows: null
+    macos: null
+    linux: null
+  rustdesk:
+    windows: null
+    macos: null
+    linux: null
+  signalrgb:
+    windows: null
+    macos: null
+    linux: null
+  steam:
+    windows: null
+    macos: null
+    linux: null
+  strawberry-perl:
+    windows: null
+    macos: null
+    linux: null
+  streamlabs:
+    windows: null
+    macos: null
+    linux: null
+  ubisoft-connect:
+    windows: null
+    macos: null
+    linux: null
+  unity-hub:
+    windows: null
+    macos: null
+    linux: null
+  uv:
+    windows:
+      status: verified
+      command: uv --version
+      evidence: https://docs.astral.sh/uv/getting-started/installation/
+    macos:
+      status: verified
+      command: uv --version
+      evidence: https://docs.astral.sh/uv/getting-started/installation/
+    linux:
+      status: verified
+      command: uv --version
+      evidence: https://docs.astral.sh/uv/getting-started/installation/
+  visual-studio-build-tools:
+    windows: null
+    macos: null
+    linux: null
+  vscode:
+    windows:
+      status: verified
+      command: code --version
+      evidence: https://code.visualstudio.com/docs/setup/
+    macos:
+      status: verified
+      command: code --version
+      evidence: https://code.visualstudio.com/docs/setup/
+    linux:
+      status: verified
+      command: code --version
+      evidence: https://code.visualstudio.com/docs/setup/
+  wireguard:
+    windows:
+      status: verified
+      command: wg --version
+      evidence: https://www.wireguard.com/install/
+    macos:
+      status: manual
+      note: Install the official GUI from https://apps.apple.com/us/app/wireguard/id1451685025 and verify it opens.
+    linux:
+      status: verified
+      command: wg --version
+      evidence: https://www.wireguard.com/install/
+  wireguard-tools:
+    windows: null
+    macos:
+      status: verified
+      command: wg --version
+      evidence: https://formulae.brew.sh/formula/wireguard-tools
+    linux:
+      status: verified
+      command: wg --version
+      evidence: https://www.wireguard.com/install/
+  wireshark:
+    windows:
+      status: verified
+      command: tshark --version
+      evidence: https://www.wireshark.org/docs/man-pages/tshark.html
+    macos:
+      status: verified
+      command: tshark --version
+      evidence: https://www.wireshark.org/docs/man-pages/tshark.html
+    linux:
+      status: verified
+      command: tshark --version
+      evidence: https://www.wireshark.org/docs/man-pages/tshark.html
+  wizard101:
+    windows: null
+    macos: null
+    linux: null
+  wsl-ubuntu:
+    windows: null
+    macos: null
+    linux: null
+  xcode:
+    windows: null
+    macos: null
+    linux: null

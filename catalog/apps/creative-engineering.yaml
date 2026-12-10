@@ -1,0 +1,38 @@
+# Application IDs are logical; mappings are platform-specific.
+applications:
+  anycubicslicernext:
+    windows: chocolatey@anycubic-slicer-next
+    macos: https://www.anycubic.com/en/slicerNextDownload
+    linux: https://www.anycubic.com/en/slicerNextDownload
+  arduino-ide:
+    windows: winget@ArduinoSA.IDE.stable
+    macos: https://www.arduino.cc/en/software/
+    linux: https://www.arduino.cc/en/software/
+  audacity:
+    windows: winget@Audacity.Audacity
+    macos: homebrew-cask@audacity
+    linux: apt@audacity
+  blender:
+    windows: winget@BlenderFoundation.Blender
+    macos: homebrew-cask@blender
+    linux: apt@blender
+  creality-print:
+    windows: winget@Creality.CrealityPrint
+    macos: https://www.creality.com/download
+    linux: null
+  freecad:
+    windows: winget@FreeCAD.FreeCAD
+    macos: homebrew-cask@freecad
+    linux: https://www.freecad.org/download/
+  miktex:
+    windows: winget@MiKTeX.MiKTeX
+    macos: https://miktex.org/download
+    linux: https://miktex.org/download
+  orcaslicer:
+    windows: winget@SoftFever.OrcaSlicer
+    macos: https://www.orcaslicer.com/download
+    linux: https://www.orcaslicer.com/download
+  unity-hub:
+    windows: winget@Unity.UnityHub
+    macos: https://unity.com/download
+    linux: https://unity.com/download

@@ -1,0 +1,48 @@
+# Application IDs are logical; mappings are platform-specific.
+applications:
+  chrome:
+    windows: winget@Google.Chrome.EXE
+    macos: homebrew-cask@google-chrome
+    linux: https://www.google.com/chrome/
+  firefox:
+    windows: winget@Mozilla.Firefox
+    macos: homebrew-cask@firefox
+    linux: https://www.firefox.com/download/all/
+  obsidian:
+    windows: winget@Obsidian.Obsidian
+    macos: homebrew-cask@obsidian
+    linux: https://obsidian.md/download
+  onepassword:
+    windows: winget@AgileBits.1Password
+    macos: homebrew-cask@1password
+    linux: https://1password.com/downloads/
+  onepassword-cli:
+    depends_on:
+      - onepassword
+    windows: winget@AgileBits.1Password.CLI
+    macos: homebrew-cask@1password-cli
+    linux: https://developer.1password.com/docs/cli/get-started/
+  rustdesk:
+    windows: chocolatey@rustdesk
+    macos: homebrew-cask@rustdesk
+    linux: https://rustdesk.com/docs/en/client/
+  wireguard:
+    windows: winget@WireGuard.WireGuard
+    macos: null
+    linux: apt@wireguard
+  wireguard-tools:
+    windows: null
+    macos: homebrew-formula@wireguard-tools
+    linux: apt@wireguard-tools
+  wireshark:
+    windows: winget@WiresharkFoundation.Wireshark
+    macos: homebrew-cask@wireshark
+    linux: apt@wireshark
+  wsl-ubuntu:
+    windows: winget@Canonical.Ubuntu.2404
+    macos: null
+    linux: null
+  xcode:
+    windows: null
+    macos: https://developer.apple.com/xcode/
+    linux: null

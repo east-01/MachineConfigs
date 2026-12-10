@@ -1,0 +1,46 @@
+# Application IDs are logical; mappings are platform-specific.
+applications:
+  amd-software:
+    windows: https://www.amd.com/en/support/download/drivers.html
+    macos: null
+    linux: https://www.amd.com/en/support/download/linux-drivers.html
+  armoury-crate:
+    windows: https://www.asus.com/supportonly/Armoury%20Crate/HelpDesk_Download
+    macos: null
+    linux: null
+  corsair-icue:
+    windows: winget@Corsair.iCUE.5
+    macos: https://www.corsair.com/s/downloads
+    linux: null
+  elgato-4k-capture-utility:
+    windows: winget@Elgato.4KCaptureUtility
+    macos: null
+    linux: null
+  elgato-stream-deck:
+    windows: winget@Elgato.StreamDeck
+    macos: https://www.elgato.com/downloads
+    linux: null
+  logitech-ghub:
+    windows: winget@Logitech.GHUB
+    macos: https://www.logitechg.com/en-us/software/ghub
+    linux: null
+  logitech-options-plus:
+    windows: winget@Logitech.OptionsPlus
+    macos: https://www.logitech.com/software/logi-options-plus.html
+    linux: null
+  nvidia-control-panel:
+    windows: winget-msstore@9NF8H0H7WMLT
+    macos: null
+    linux: null
+  nzxt-cam:
+    windows: winget@NZXT.CAM
+    macos: null
+    linux: null
+  signalrgb:
+    windows: winget@WhirlwindFX.SignalRgb
+    macos: null
+    linux: https://signalrgb.com/download/
+  streamlabs:
+    windows: winget@Streamlabs.Streamlabs
+    macos: https://streamlabs.com/desktop
+    linux: null

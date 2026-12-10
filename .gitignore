@@ -1,0 +1,15 @@
+reports/
+dist/
+distpy/.venv-build/
+# Legacy root-level build environment; remove after its open process releases it.
+.venv-build/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.DS_Store
+*.log
+*.secret
+*.key
+*.p12
+*.mobileconfig
+*.env

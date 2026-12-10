@@ -1,0 +1,3 @@
+# Module boundary
+
+Modules are independently selectable responsibilities: system, packages, development, networking, remote-access, security, preferences, storage, automation and verification. All are report-only pending approved intent. Applications and configurations are separate nodes in one execution pool (for example, the `wireguard-tools` app node versus the tunnel configuration node), ordered by declared prerequisites; see `docs/specs/execution-pool-and-audit.md`. Each future module must provide preflight, apply and read-only verification, with narrow elevation and explicit authorization for changes.

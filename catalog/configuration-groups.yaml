@@ -1,0 +1,17 @@
+windows-powershell-workstation:
+  - powershell.base64-tools
+  - powershell.kubectl-tools
+
+windows-powershell-full-profile:
+  - powershell.kubectl-tools
+  - powershell.history-tools
+  - powershell.bpexec
+  - powershell.watch
+  - powershell.base64-tools
+  - powershell.file-editing
+  - powershell.windows-path-tools
+
+# Every installation: the TalosVPN tunnel plus endpoint switching.
+wireguard:
+  - wireguard.talos-tunnel
+  - wireguard.endpoint-switch

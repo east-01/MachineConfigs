@@ -1,0 +1,38 @@
+# What to pin for an ID in the Dock, taskbar or Start menu (kind `pinned-apps`).
+# Keys are application IDs, or IDs of apps that ship with the OS (os_provided).
+#   macos:   app@<absolute .app path>
+#   windows: aumid@<AppUserModelID> or link@<.lnk path>
+#   null:    not determined yet. Windows values must be captured on a real
+#            machine (Get-StartApps), not guessed.
+# Homebrew bundle names were checked against formulae.brew.sh cask data on
+# 2026-12-10. See docs/specs/pinned-apps.md.
+launch_targets:
+  chrome:
+    macos: app@/Applications/Google Chrome.app
+    windows: null
+  firefox:
+    macos: app@/Applications/Firefox.app
+    windows: null
+  obsidian:
+    macos: app@/Applications/Obsidian.app
+    windows: null
+  onepassword:
+    macos: app@/Applications/1Password.app
+    windows: null
+  rustdesk:
+    macos: app@/Applications/RustDesk.app
+    windows: null
+  system-settings:
+    os_provided: true
+    macos: app@/System/Applications/System Settings.app
+    windows: null
+  terminal:
+    os_provided: true
+    macos: app@/System/Applications/Utilities/Terminal.app
+    windows: null
+  vscode:
+    macos: app@/Applications/Visual Studio Code.app
+    windows: null
+  xcode:
+    macos: app@/Applications/Xcode.app
+    windows: null

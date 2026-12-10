@@ -1,0 +1,14 @@
+schema_version: 1
+configurations:
+  # Which apps are pinned, and in what order. The order is machine-specific, so
+  # the profile supplies it through `configuration_settings`:
+  #   taskbar:    macOS Dock / Windows taskbar
+  #   start_menu: Windows Start menu pins (Windows only)
+  # IDs resolve through catalog/launch-targets.yaml. The list is exact: apps it
+  # does not name are unpinned (never uninstalled). See docs/specs/pinned-apps.md.
+  desktop.pinned-apps:
+    macos:
+      kind: pinned-apps
+    windows:
+      kind: pinned-apps
+      unsupported_note: Taskbar and Start menu pins are not applied on Windows yet; pin apps by hand.

@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "id": "mack",
+  "identity": {
+    "hostname": "mack",
+    "intended_dns_name": "mack.lan",
+    "model_family": "Mac mini (2020)",
+    "processor": "Apple M1",
+    "architecture": "arm64",
+    "operating_system": "macos",
+    "enrollment_binding": null
+  },
+  "application_groups": ["core", "dev", "remote-access"],
+  "application_includes": ["xcode"],
+  "application_excludes": ["wireguard"],
+  "configuration_groups": ["wireguard"],
+  "configuration_includes": ["bash.example", "desktop.pinned-apps", "smb.storage", "ssh.authorized_keys", "power.always-on", "ssh.config", "ssh.remote-login", "zsh.example"],
+  "configuration_excludes": [],
+  "configuration_settings": {
+    "desktop.pinned-apps": {
+      "taskbar": ["firefox", "vscode", "terminal", "onepassword", "rustdesk", "system-settings"]
+    },
+    "wireguard.talos-tunnel": {"allowed_ips": ["10.8.0.0/24", "10.13.0.0/24"]}
+  }
+}
