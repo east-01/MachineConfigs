@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "mack",
   "identity": {
     "hostname": "mack",
@@ -10,15 +10,12 @@
     "operating_system": "macos",
     "enrollment_binding": null
   },
-  "application_groups": ["core", "dev", "remote-access"],
-  "application_includes": ["xcode"],
-  "application_excludes": ["wireguard"],
-  "configuration_groups": ["wireguard"],
-  "configuration_includes": ["bash.example", "desktop.pinned-apps", "smb.storage", "ssh.authorized_keys", "power.always-on", "ssh.config", "ssh.remote-login", "zsh.example"],
-  "configuration_excludes": [],
+  "configuration_groups": ["core", "dev", "remote-access", "wireguard"],
+  "configuration_includes": ["package.xcode", "bash.example", "desktop.pinned-apps", "smb.storage", "ssh.authorized_keys", "power.always-on", "ssh.config", "ssh.remote-login", "zsh.example"],
+  "configuration_excludes": ["package.wireguard"],
   "configuration_settings": {
     "desktop.pinned-apps": {
-      "taskbar": ["firefox", "vscode", "terminal", "onepassword", "rustdesk", "system-settings"]
+      "taskbar": ["package.firefox", "package.vscode", "os.terminal", "package.onepassword", "package.rustdesk", "os.system-settings"]
     },
     "wireguard.talos-tunnel": {"allowed_ips": ["10.8.0.0/24", "10.13.0.0/24"]}
   }

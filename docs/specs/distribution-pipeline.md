@@ -30,9 +30,13 @@ dist/
 └── mack-macos-arm64-v0.1.0.tar.gz.sha256
 ```
 
-The archive contains a root-level `configuremachine.sh` (or `.ps1`), the selected profile, catalogs, profile schema, the profile-resolved `execution-plan.json`, the platform-agnostic runner (`platforms/shared/runner/`), the target-platform adapter and consumers, and bootstrap/architecture guidance. Generated dispatchers (`apply-configurations.*`) and `application-plan.json` are no longer produced; see [Execution pool, audit and apply](execution-pool-and-audit.md). Extract its contents into `~/mcfg`; the single entry point runs prerequisite checks before configuration, or accepts `--bootstrap` to run only those checks. It excludes imported inventory, tests, other platform implementations, caches, local reports and secrets. The embedded `BUILD-MANIFEST.json` lists profile, resolved application/configuration selections, platform, architecture, source revision and working-tree state (when available), build time and per-file SHA-256 hashes.
+The archive contains a root-level `configuremachine.sh` (or `.ps1`), selected schema-2 profile, unified catalogs/groups, profile schema, schema-2 `execution-plan.json`, shared runner, target adapter/consumers and bootstrap guidance. Generated dispatchers and the separate application plan are gone; see [Execution pool](execution-pool-and-audit.md). The entrypoint checks prerequisites/identity before configuration, with bootstrap-only available. Imported inventory, tests, other OS implementations, caches, reports and secrets are excluded. `BUILD-MANIFEST.json` records the resolved configuration selection (including packages), target, revision/tree state, build time and file hashes.
 
-Before building, the builder displays the resolved application IDs with their target-platform mappings and the selected configuration IDs with payload kinds and source paths. The “Selected via” column lists every selected group that contributed the item, and marks direct profile inclusions. A missing application target is labeled unsupported/no target for that platform so it is visible during review. This is a selection summary only: the builder packages these selections and does not install the applications or apply configurations.
+Before building, the builder reviews one configuration selection grouped by
+section, with kinds, package targets/payloads and selection sources. Missing
+selected OS blocks fail the build with an exclusion hint; an existing block
+with no consumer remains UNSUPPORTED. The builder installs no packages and
+applies no target configuration.
 
 After a build, the builder prints a command that repeats it. A version chosen by bump (interactive `p`/`n`/`m`, or `--bump`) repeats as `-Bump patch|minor|major`. Only a current or custom version repeats as `-Version X.Y.Z`.
 
@@ -61,7 +65,8 @@ On macOS and Linux, SCP delivery verifies the archive before extraction and requ
 ## Current limitations
 
 - Profiles can target macOS, Windows, or Linux when the corresponding runner exists. All three platforms share one runner core. macOS and Windows install applications and have consumers for every configuration they select (see [Windows target](windows-target.md)). Linux supports Bash snippets only and its apt provider is probe-only, so other nodes report UNSUPPORTED. Profiles exist for `mack` (macOS) and `winvm` (Windows). SCP delivery to a real Windows or Linux host has not been run yet.
-- The 1Password prerequisite flag is currently implemented only for macOS USB installers; requesting it for a non-macOS profile fails visibly.
+- There is no 1Password installer flag. Secret readers explicitly require
+  `onepassword.session` → `package.onepassword-cli` → `package.onepassword`.
 - The build uses Python 3 plus the pinned local dependencies in `distpy/requirements-build.txt`; archive and checksum creation use Python's standard library.
 - USB enumeration uses Windows Storage cmdlets on Windows; on macOS/Linux it offers mounted volumes under standard mount locations, which may require the operator to confirm the selected volume is removable media.
 - SCP requires OpenSSH `ssh` and `scp`, target-side SSH access, and on macOS and Linux a POSIX SHA-256 utility.

@@ -33,20 +33,26 @@ class Adapter:
 
     # -- probes (must be read-only) ------------------------------------------
     def probe(self, node: dict) -> Result:
-        node_type = node.get("type")
-        if node_type == "application":
-            return provider_module.probe_application(node, self.providers, self.platform)
-        if node_type == "configuration":
-            return self.probe_configuration(node)
-        if node_type == "readiness":
+        kind = node.get("kind")
+        if kind == "package":
+            return self.probe_package(node)
+        if kind == "os-app":
+            return self.probe_os_app(node)
+        if kind in {"onepassword-session", "wireguard-path", "filevault-unattended-boot", "execution-policy"}:
             return self.probe_readiness(node)
-        return Result(FAILED, f"unknown node type {node_type!r}")
+        return self.probe_configuration(node)
+
+    def probe_package(self, node: dict) -> Result:
+        return provider_module.probe_application(node, self.providers, self.platform)
+
+    def probe_os_app(self, node: dict) -> Result:
+        return Result(UNSUPPORTED, f"no {self.platform} OS application probe")
 
     def probe_configuration(self, node: dict) -> Result:
         return Result(UNSUPPORTED, f"no {self.platform} consumer for kind '{node.get('kind')}'")
 
     def probe_readiness(self, node: dict) -> Result:
-        return Result(UNSUPPORTED, f"readiness check '{node.get('check')}' is not implemented for {self.platform}")
+        return Result(UNSUPPORTED, f"readiness kind '{node.get('kind')}' is not implemented for {self.platform}")
 
     def live_test(self, node: dict) -> Optional[Result]:
         """Test an interactive readiness check during an audit, with the operator's consent.
@@ -59,13 +65,20 @@ class Adapter:
     # -- mutations -----------------------------------------------------------
     def apply(self, node: dict) -> Optional[Result]:
         """Converge a node. Return None when there is no automatic remediation."""
-        node_type = node.get("type")
-        if node_type == "application":
-            return provider_module.apply_application(node, self.providers)
-        if node_type == "configuration":
-            return self.apply_configuration(node)
-        if node_type == "readiness":
+        kind = node.get("kind")
+        if kind == "package":
+            return self.apply_package(node)
+        if kind == "os-app":
+            return None
+        if kind in {"onepassword-session", "wireguard-path", "filevault-unattended-boot", "execution-policy"}:
             return self.apply_readiness(node)
+        return self.apply_configuration(node)
+
+    def apply_package(self, node: dict) -> Optional[Result]:
+        return provider_module.apply_application(node, self.providers)
+
+    def replace(self, node: dict) -> Optional[Result]:
+        """Replace a managed file only after the engine obtains consent."""
         return None
 
     def apply_configuration(self, node: dict) -> Optional[Result]:

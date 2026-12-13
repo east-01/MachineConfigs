@@ -1,0 +1,83 @@
+# Logical package IDs; provider identifiers remain platform-specific.
+configurations:
+  package.anycubicslicernext:
+    windows:
+      kind: package
+      provider: chocolatey
+      package: anycubic-slicer-next
+      requires: [package.chocolatey]
+    macos:
+      kind: package
+      provider: manual
+      url: https://www.anycubic.com/en/slicerNextDownload
+    linux:
+      kind: package
+      provider: manual
+      url: https://www.anycubic.com/en/slicerNextDownload
+  package.arduino-ide:
+    windows:
+      kind: package
+      provider: winget
+      package: ArduinoSA.IDE.stable
+      verify:
+        files: ['%LOCALAPPDATA%\Programs\Arduino IDE\Arduino IDE.exe']
+        note: Path seen on Windows 11 build 26200 on 2026-12-10.
+    macos:
+      kind: package
+      provider: manual
+      url: https://www.arduino.cc/en/software/
+    linux:
+      kind: package
+      provider: manual
+      url: https://www.arduino.cc/en/software/
+  package.audacity:
+    windows: {kind: package, provider: winget, package: Audacity.Audacity}
+    macos: {kind: package, provider: homebrew-cask, package: audacity}
+    linux: {kind: package, provider: apt, package: audacity}
+  package.blender:
+    windows:
+      kind: package
+      provider: winget
+      package: BlenderFoundation.Blender
+      verify: {command: 'blender --version', evidence: 'https://www.blender.org/download/'}
+    macos:
+      kind: package
+      provider: homebrew-cask
+      package: blender
+      verify: {command: 'blender --version', evidence: 'https://www.blender.org/download/'}
+    linux:
+      kind: package
+      provider: apt
+      package: blender
+      verify: {command: 'blender --version', evidence: 'https://www.blender.org/download/'}
+  package.creality-print:
+    windows: {kind: package, provider: winget, package: Creality.CrealityPrint}
+    macos: {kind: package, provider: manual, url: 'https://www.creality.com/download'}
+  package.freecad:
+    windows: {kind: package, provider: winget, package: FreeCAD.FreeCAD}
+    macos: {kind: package, provider: homebrew-cask, package: freecad}
+    linux: {kind: package, provider: manual, url: 'https://www.freecad.org/download/'}
+  package.miktex:
+    windows:
+      kind: package
+      provider: winget
+      package: MiKTeX.MiKTeX
+      verify:
+        files: ['%LOCALAPPDATA%\Programs\MiKTeX\miktex\bin\x64\miktex.exe']
+        note: Path seen on Windows 11 build 26200 on 2026-12-10.
+    macos: {kind: package, provider: manual, url: 'https://miktex.org/download'}
+    linux: {kind: package, provider: manual, url: 'https://miktex.org/download'}
+  package.orcaslicer:
+    windows: {kind: package, provider: winget, package: SoftFever.OrcaSlicer}
+    macos: {kind: package, provider: manual, url: 'https://www.orcaslicer.com/download'}
+    linux: {kind: package, provider: manual, url: 'https://www.orcaslicer.com/download'}
+  package.unity-hub:
+    windows:
+      kind: package
+      provider: winget
+      package: Unity.UnityHub
+      verify:
+        files: ['%ProgramFiles%\Unity Hub\Unity Hub.exe']
+        note: Path seen on Windows 11 build 26200 on 2026-12-10.
+    macos: {kind: package, provider: manual, url: 'https://unity.com/download'}
+    linux: {kind: package, provider: manual, url: 'https://unity.com/download'}

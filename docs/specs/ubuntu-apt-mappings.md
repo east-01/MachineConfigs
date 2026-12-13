@@ -1,6 +1,23 @@
 # Ubuntu Desktop APT mappings
 
-**Target:** Ubuntu Desktop 26.04 LTS (Resolute Raccoon), the current Ubuntu LTS release as of 2026-12-09. These mappings are for Ubuntu's own APT archive (`apt@<package-name>`), not a generic claim that the package works on every Debian-based distribution. Package existence was checked against Canonical's Resolute package index.
+**Target:** Ubuntu Desktop 26.04 LTS (Resolute Raccoon), the current Ubuntu LTS release as of 2026-12-09. These mappings are for Ubuntu's own APT archive, not a generic claim that the package works on every Debian-based distribution. Package existence was checked against Canonical's Resolute package index.
+
+The [package-kind migration](package-kind-migration.md) represents these as
+configuration IDs `package.<logical-id>` with
+`linux: {kind: package, provider: apt, package: <archive-name>}`.
+The historical IDs below are the suffixes of those configuration IDs.
+Optional verification belongs inline under `verify:` without a status.
+Absent OS blocks mean no known install route, not a research-state record.
+This representation change does not revalidate provider availability.
+
+```yaml
+configurations:
+  package.git:
+    linux:
+      kind: package
+      provider: apt
+      package: git
+```
 
 | Application ID | APT package | Ubuntu section | Canonical package record |
 |---|---|---|---|
@@ -21,3 +38,10 @@ Ubuntu Desktop installations normally provide the Ubuntu archive and enable Univ
 APT mappings are deliberately not used when the archive package is an unsuitable substitute or needs repository setup that the catalog cannot currently describe. For example, Resolute's `nodejs` is version 22, not the catalog's Node.js 24 target; Resolute's `python3` is 3.14, not the Python 3.13 target; and the Ubuntu `arduino` package is the older 1.8.19 IDE, not Arduino IDE 2. These keep their official manual-install routes. Ubuntu's `chromium-browser` is a transitional package that installs the Snap, so it is not treated as an APT-native package target. Apps needing third-party repositories or non-APT formats retain their vendor installation page until repository setup can be represented and verified explicitly.
 
 This is catalog research only. It does not enable archive components, add repositories, run `apt update`, or install packages. A future package executor must validate OS/release/architecture, check component availability, and report missing prerequisites rather than assume resolution.
+
+## Migration test record
+
+2026-12-13, Windows 11 build 26200, Python 3.13 build venv:
+catalog/profile validation and builder/runner unit tests passed for the new
+package representation. See the [integration record](package-kind-migration.md#test-record).
+No Ubuntu archive lookup or APT installation was run; APT remains probe-only.

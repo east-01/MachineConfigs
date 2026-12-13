@@ -157,8 +157,10 @@ case-insensitively.
     rules treat a missing table as empty (ADMIN prefix only).
   - Both have kind `powershell-profile-snippet` and the
     `powershell.execution-policy` readiness check, like their siblings.
-- `catalog/configuration-groups.yaml`: add both to
+- `catalog/groups/configurations.yaml`: both belong to
   `windows-powershell-workstation` and `windows-powershell-full-profile`.
+  Each snippet also requires `shell.powershell-loader`; the loader's member
+  list is derived from selected snippets, not an aggregate snippet node.
 - `profiles/mini.json`: both snippets in `configuration_includes` and in
   `test_profile_for`, which is now a list. `validate-data.py` and
   `schemas/profile.schema.json` accept a string or a list, and the includes

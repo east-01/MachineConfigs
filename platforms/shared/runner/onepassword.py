@@ -11,10 +11,6 @@ from typing import Dict, Optional
 from . import process
 from .model import CONVERGED, FAILED, MISSING, Result
 
-# Consumers that read 1Password items. Only these (and the runner's own `op`
-# checks) receive the run's 1Password session. Must equal the builder's
-# SECRET_BACKED_KINDS (a test checks this).
-OP_KINDS = {"ssh-authorized-keys", "smb-share-mount", "wireguard-client-tunnel", "remote-shutdown"}
 OP_MODES = ("app", "manual")
 POSIX_SESSION_LINE = re.compile(r'^export (OP_SESSION_[A-Za-z0-9_]+)="([A-Za-z0-9_-]+)"$')
 # PowerShell, cmd or POSIX form, depending on the shell `op` believes it is in.
@@ -61,7 +57,7 @@ class OnePasswordSession:
         return {**self._op_base_env(), **self._op_env}
 
     def _consumer_env(self, node: dict) -> Optional[Dict[str, str]]:
-        return (self.op_env() or None) if node.get("kind") in OP_KINDS else None
+        return (self.op_env() or None) if "onepassword.session" in node.get("depends_on", []) else None
 
     def _op_has_account(self, op: str) -> bool:
         code, stdout, _ = process.capture([op, "account", "list", "--format", "json"],
@@ -114,11 +110,11 @@ class OnePasswordSession:
 
     def live_test(self, node: dict) -> Optional[Result]:
         # Signing in changes no machine state; finish() ends a password session.
-        return self.apply_readiness(node) if node.get("check") == "onepassword-session" else None
+        return self.apply_readiness(node) if node.get("kind") == "onepassword-session" else None
 
     def apply_readiness(self, node: dict) -> Optional[Result]:
         # Other checks (for example the WireGuard path) have no safe automatic remediation.
-        return self._sign_in_op() if node.get("check") == "onepassword-session" else None
+        return self._sign_in_op() if node.get("kind") == "onepassword-session" else None
 
     def _sign_in_op(self) -> Optional[Result]:
         op = shutil.which("op")

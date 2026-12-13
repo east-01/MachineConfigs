@@ -1,12 +1,16 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('apply', 'verify', 'dry-run')]
+    [ValidateSet('apply', 'verify', 'replace', 'dry-run')]
     [string]$Mode,
 
-    [Parameter(Mandatory = $true)]
     [AllowEmptyCollection()]
-    [object[]]$Snippets
+    [object[]]$Snippets = @(),
+    [ValidateSet('powershell-profile-snippet', 'powershell-profile-loader')]
+    [string]$Kind = 'powershell-profile-loader',
+    [string]$ConfigId,
+    [string]$Source,
+    [int]$Order = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -22,6 +26,7 @@ trap {
     exit 1
 }
 $managedLoaderHeader = '# Managed by MachineConfigs; edit the selected source snippets instead.'
+. (Join-Path $PSScriptRoot 'managed-files.ps1')
 $managedRoot = Join-Path $env:LOCALAPPDATA 'MachineConfigs\PowerShell'
 $snippetRoot = Join-Path $managedRoot 'Snippets'
 $loader = Join-Path $managedRoot 'Loader.ps1'
@@ -58,6 +63,7 @@ function Get-ProfileEncoding {
 
 function Get-ProfileText {
     param([string]$Path)
+    Assert-SafeFile $Path
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return '' }
     $item = Get-Item -LiteralPath $Path -Force
     if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
@@ -68,6 +74,7 @@ function Get-ProfileText {
 
 function Write-AtomicText {
     param([string]$Path, [string]$Text, [Text.Encoding]$Encoding)
+    Assert-SafeFile $Path
     $parent = Split-Path -Parent $Path
     [IO.Directory]::CreateDirectory($parent) | Out-Null
     $temp = Join-Path $parent ('.mcfg-' + [guid]::NewGuid().ToString('N') + '.tmp')
@@ -105,6 +112,7 @@ function Get-FirstLine {
 }
 
 function Add-ManagedProfileHook {
+    param([switch]$Preflight)
     $text = Get-ProfileText -Path $profilePath
     $beginCount = ([regex]::Matches($text, [regex]::Escape($beginMarker))).Count
     $endCount = ([regex]::Matches($text, [regex]::Escape($endMarker))).Count
@@ -121,6 +129,7 @@ function Add-ManagedProfileHook {
     if ($beginCount -ne 0 -or $endCount -ne 0) {
         Stop-Consumer 5 "Refusing incomplete or duplicate MachineConfigs loader block in $profilePath"
     }
+    if ($Preflight) { return }
     $newline = if ($text.Contains("`r`n")) { "`r`n" } else { "`n" }
     $separator = if ($text.Length -gt 0 -and -not $text.EndsWith("`n") -and -not $text.EndsWith("`r")) {
         $newline
@@ -149,27 +158,24 @@ foreach ($snippet in $Snippets) {
     }
 }
 
+Assert-SafeDirectory $managedRoot
+if ($Kind -eq 'powershell-profile-snippet') {
+    if ($ConfigId -notmatch '^[A-Za-z0-9_.-]+$' -or $ConfigId -in '.', '..') { Stop-Consumer 2 'Invalid snippet ID.' }
+    if (-not (Test-Path -LiteralPath $Source -PathType Leaf)) { Stop-Consumer 4 'Missing: bundled snippet source.' }
+    if ($Mode -eq 'dry-run') { exit 0 }
+    Set-ManagedFile $Mode (Join-Path $snippetRoot "$ConfigId.snippet.ps1") ([IO.File]::ReadAllBytes($Source))
+    exit 0
+}
+
+Assert-SafeFile $loader
+Assert-SafeFile $profilePath
+
 if ($Mode -eq 'dry-run') {
     Write-Output ("Selected PowerShell profile snippets: " + (($Snippets | ForEach-Object Id) -join ', '))
     exit 0
 }
 
 if ($Mode -eq 'verify') {
-    if (-not (Test-Path -LiteralPath $managedRoot) -and $Snippets.Count -eq 0) {
-        Write-Output 'Verified no PowerShell profile snippets are selected.'
-        exit 0
-    }
-    foreach ($snippet in $Snippets) {
-        $installed = Join-Path $snippetRoot "$($snippet.Id).snippet.ps1"
-        if (Test-Path -LiteralPath $installed) {
-            $item = Get-Item -LiteralPath $installed -Force
-            if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
-                (Get-FileHash -LiteralPath $installed -Algorithm SHA256).Hash -ne
-                (Get-FileHash -LiteralPath $snippet.Source -Algorithm SHA256).Hash) {
-                Stop-Consumer 5 "Drift: installed PowerShell snippet differs from the bundle ($($snippet.Id)); review and remove it to reinstall."
-            }
-        }
-    }
     if (Test-Path -LiteralPath $loader -PathType Leaf) {
         $firstLine = Get-FirstLine -Path $loader
         if ($firstLine -ne $managedLoaderHeader) {
@@ -179,7 +185,9 @@ if ($Mode -eq 'verify') {
     $profileText = Get-ProfileText -Path $profilePath
     $normalizedProfile = $profileText -replace "`r`n", "`n"
     $beginCount = ([regex]::Matches($normalizedProfile, [regex]::Escape($beginMarker))).Count
-    if ($beginCount -gt 0 -and -not $normalizedProfile.Contains($hook)) {
+    $endCount = ([regex]::Matches($normalizedProfile, [regex]::Escape($endMarker))).Count
+    if (($beginCount -ne 0 -or $endCount -ne 0) -and
+        ($beginCount -ne 1 -or $endCount -ne 1 -or -not $normalizedProfile.Contains($hook))) {
         Stop-Consumer 5 "Drift: the MachineConfigs loader block in $profilePath was modified."
     }
     if (-not (Test-Path -LiteralPath $loader -PathType Leaf)) {
@@ -192,37 +200,12 @@ if ($Mode -eq 'verify') {
     if (-not $normalizedProfile.Contains($hook)) {
         Stop-Consumer 4 'Missing: managed loader is not registered in the current user profile.'
     }
-    foreach ($snippet in $Snippets) {
-        $installed = Join-Path $snippetRoot "$($snippet.Id).snippet.ps1"
-        if (-not (Test-Path -LiteralPath $installed -PathType Leaf)) {
-            Stop-Consumer 4 "Missing: PowerShell snippet is not installed ($($snippet.Id))."
-        }
-    }
     Write-Output 'Verified selected PowerShell snippets and profile loader (contents not displayed).'
     exit 0
 }
 
-if ($Snippets.Count -eq 0 -and -not (Test-Path -LiteralPath $managedRoot)) {
-    Write-Output 'No PowerShell snippets selected; no profile changes needed.'
-    exit 0
-}
-[IO.Directory]::CreateDirectory($snippetRoot) | Out-Null
-foreach ($snippet in $Snippets) {
-    if (-not (Test-Path -LiteralPath $snippet.Source -PathType Leaf)) {
-        Stop-Consumer 4 "Unresolved: selected PowerShell snippet source is missing: $($snippet.Id)"
-    }
-    $destination = Join-Path $snippetRoot "$($snippet.Id).snippet.ps1"
-    if (Test-Path -LiteralPath $destination) {
-        $item = Get-Item -LiteralPath $destination -Force
-        if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
-            (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash -ne
-            (Get-FileHash -LiteralPath $snippet.Source -Algorithm SHA256).Hash) {
-            Stop-Consumer 5 "Refusing to overwrite a conflicting PowerShell snippet: $($snippet.Id)"
-        }
-    } else {
-        Copy-Item -LiteralPath $snippet.Source -Destination $destination
-    }
-}
+Add-ManagedProfileHook -Preflight
+[IO.Directory]::CreateDirectory($managedRoot) | Out-Null
 
 $expectedLoader = Get-ExpectedLoader -Entries $Snippets
 if (Test-Path -LiteralPath $loader) {

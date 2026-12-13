@@ -6,14 +6,23 @@ Applications and configuration consumers declare prerequisites rather than relyi
 
 ## Dependency schema
 
-Application dependencies are logical application IDs and may be transitive:
+**Superseded:** the separate application dependency model, `depends_on`,
+`requires_configurations`, and structured application/configuration/readiness
+requirements are replaced by the [package-kind migration](package-kind-migration.md).
+Every OS block declares one list of catalog IDs:
 
 ```yaml
-applications:
-  onepassword-cli:
-    depends_on:
-      - onepassword
-    macos: homebrew-cask@1password-cli
+configurations:
+  onepassword.session:
+    macos:
+      kind: onepassword-session
+      requires: [package.onepassword-cli]
+  package.onepassword-cli:
+    macos:
+      kind: package
+      provider: homebrew-cask
+      package: 1password-cli
+      requires: [package.onepassword]
 ```
 
 Configuration requirements are platform-specific because consumer support and runtime checks differ by OS:
@@ -23,18 +32,16 @@ configurations:
   smb.storage:
     macos:
       kind: smb-share-mount
-      requires:
-        applications:
-          - onepassword
-          - onepassword-cli
-          - wireguard-tools
-        configurations:
-          - wireguard.talos-tunnel
-        readiness_checks:
-          - wireguard.smb-path
+      requires: [onepassword.session, package.wireguard-tools,
+                 wireguard.talos-tunnel, wireguard.smb-path]
 ```
 
-`applications` and `configurations` expand the selected dependency closure. The build plan reports why each dependency is included. Explicit profile exclusions conflict with a required dependency and must fail resolution rather than silently dropping the prerequisite. Unknown references and cycles are build errors. Configuration dependencies determine apply order; each consumer's live gates are checked again immediately before its mutation.
+`requires` expands one transitive closure and reports selection reasons.
+Unknown IDs, cycles, excluded requirements and missing same-OS definitions
+are build errors. There are no implied requirements: secret readers must
+directly require `onepassword.session`, and Chocolatey blocks must require
+`package.chocolatey`; the validator enforces both. A session token is given
+only to direct session dependents, never every member of a kind.
 
 Readiness checks are named, typed catalog entries, not arbitrary shell commands embedded in profile data:
 
@@ -42,8 +49,9 @@ Readiness checks are named, typed catalog entries, not arbitrary shell commands 
 configurations:
   wireguard.smb-path:
     macos:
-      kind: readiness-check
+      kind: wireguard-path
       tunnel: wireguard.talos-tunnel   # name comes from the tunnel entry
+      requires: [package.wireguard-tools, wireguard.talos-tunnel, wireguard.endpoint-switch]
       target:
         host: 10.13.0.10
         tcp_port: 445
@@ -95,6 +103,23 @@ Tests must prove:
 
 ## Current implementation status
 
-The current implementation resolves configuration, readiness and app dependencies into one `execution-plan.json` with selection reasons. macOS `--apply` installs Homebrew targets and applies configurations in one dependency-ordered pass. It attempts every node whose prerequisites are satisfied, reports unsupported/manual/failed nodes, and blocks only their transitive dependents. The USB installer remains package-free. Secret-backed macOS configurations require `onepassword-cli`, which depends on the `onepassword` app. The macOS tunnel flow uses CLI tools only; the GUI WireGuard app is excluded from Mack and is not a dependency.
+The builder resolves all kinds into one `execution-plan.json` with bare
+catalog IDs, explicit prerequisites and selection reasons. Apply attempts
+eligible nodes, reports unresolved state and blocks transitive dependents;
+the USB installer remains package-free. Secret readers require
+`onepassword.session` → `package.onepassword-cli` → `package.onepassword`.
+The macOS tunnel uses CLI tools; `package.wireguard` is excluded from Mack
+and is not part of that chain. See the migration's integration test record.
 
-Linux application installation is not implemented (apt is probe-only). Windows installs through winget and Chocolatey; see [Windows target](windows-target.md). Verification commands requiring shell operators are reported unsupported by the safe argv-based runner. The macOS WireGuard tunnel/handshake mechanism has not been validated on Mack; treat live readiness as an unproven verification spike, not convergence. Tests cover dependency closure, partial installation continuation, transitive prerequisite verification, catalog validity, and dispatcher gates; macOS failure injection for every tunnel/readiness edge case remains outstanding.
+Linux APT remains probe-only; the adapter also supports Homebrew formulae.
+Windows installs through winget and Chocolatey; see [Windows target](windows-target.md).
+Verification commands with shell operators are rejected at build time.
+The macOS WireGuard mechanism still needs validation on Mack; off-target
+tests do not establish live tunnel/handshake convergence.
+
+## Migration test record
+
+2026-12-13, Windows 11 build 26200, Python 3.13 build venv:
+builder, runner and WireGuard unit suites and catalog/profile validation
+passed. Exact commands, final totals and target-validation limitations are
+in the [migration integration record](package-kind-migration.md#test-record).

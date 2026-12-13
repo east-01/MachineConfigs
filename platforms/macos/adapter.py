@@ -7,11 +7,12 @@ from typing import Dict, List, Optional
 from runner import process
 from runner.adapter import Adapter
 from runner.model import CONVERGED, FAILED, MISSING, UNSUPPORTED, WARNING, Result
-from runner.onepassword import OP_KINDS, OnePasswordSession, detect_op_mode  # noqa: F401 (re-exported)
+from runner.onepassword import OnePasswordSession, detect_op_mode  # noqa: F401 (re-exported)
 from runner.providers import HomebrewProvider
 
 SNIPPET_KINDS = {"bash-profile-snippet", "zsh-profile-snippet"}
-CONSUMER_KINDS = SNIPPET_KINDS | {
+LOADER_KINDS = {"bash-profile-loader", "zsh-profile-loader"}
+CONSUMER_KINDS = SNIPPET_KINDS | LOADER_KINDS | {
     "ssh-authorized-keys", "ssh-config", "smb-share-mount", "wireguard-client-tunnel",
     "remote-login", "power-settings", "wireguard-endpoint-switch", "pinned-apps",
 }
@@ -41,7 +42,7 @@ class MacOSAdapter(OnePasswordSession, Adapter):
         kind = node.get("kind")
         if kind not in CONSUMER_KINDS:
             return None
-        if kind in SNIPPET_KINDS:
+        if kind in LOADER_KINDS:
             args: List[str] = []
             for member in node.get("members", []):
                 args.extend([member["id"], member["source"], str(member["order"])])
@@ -60,9 +61,20 @@ class MacOSAdapter(OnePasswordSession, Adapter):
             return None
         return process.consumer_apply(argv, env=self._consumer_env(node))
 
+    def replace(self, node: dict) -> Optional[Result]:
+        argv = self._consumer_argv("replace", node)
+        return process.consumer_replace(argv, env=self._consumer_env(node)) if argv else None
+
+    def probe_os_app(self, node: dict) -> Result:
+        launch = node.get("launch", "")
+        path = launch[4:] if launch.startswith("app@") else ""
+        if path and (Path(path) / "Contents" / "Info.plist").is_file():
+            return Result(CONVERGED, f"found {path}")
+        return Result(FAILED, f"not found at {path or launch}")
+
     # -- readiness --------------------------------------------------------------
     def probe_readiness(self, node: dict) -> Result:
-        check = node.get("check")
+        check = node.get("kind")
         if check == "wireguard-path":
             code, stdout, stderr = process.capture(["/bin/bash", self.readiness, *node.get("args", [])], timeout=30)
             detail = process.last_line(stderr, stdout)

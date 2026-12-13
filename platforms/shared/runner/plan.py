@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from typing import Dict, List, Sequence
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 class PlanError(ValueError):
@@ -28,6 +28,23 @@ def load_plan(path: Path) -> dict:
     for node in nodes:
         if not isinstance(node, dict) or not isinstance(node.get("id"), str):
             raise PlanError("Execution plan contains a malformed node.")
+        if (any(key in node for key in ("type", "check", "target", "verification"))
+                or not isinstance(node.get("kind"), str)
+                or not node["kind"] or not node["id"] or ":" in node["id"]
+                or not isinstance(node.get("name"), str) or not node["name"]
+                or not isinstance(node.get("depends_on", []), list)
+                or not all(isinstance(value, str) for value in node.get("depends_on", []))):
+            raise PlanError("Execution plan contains a malformed schema-2 node.")
+        for field in ("args", "selected_via"):
+            if field in node and (not isinstance(node[field], list)
+                                  or not all(isinstance(value, str) for value in node[field])):
+                raise PlanError(f"Execution plan has an invalid {field} list on {node['id']}.")
+        if "section" in node and (not isinstance(node["section"], str) or not node["section"]):
+            raise PlanError(f"Execution plan has an invalid section on {node['id']}.")
+        for trait in ("interactive", "refresh_on_apply", "advisory", "live_testable",
+                      "reapply_on_failed", "replace_on_drift", "supported"):
+            if trait in node and not isinstance(node[trait], bool):
+                raise PlanError(f"Execution plan has an invalid {trait} trait on {node['id']}.")
         if node["id"] in seen:
             raise PlanError(f"Execution plan defines {node['id']} twice.")
         for dependency in node.get("depends_on", []):
@@ -40,18 +57,11 @@ def load_plan(path: Path) -> dict:
 
 
 def resolve_selector(selector: str, nodes: Sequence[dict]) -> str:
-    """Accept a full node ID (app:git) or a bare logical ID (git)."""
+    """Accept only an exact catalog ID."""
     ids = [node["id"] for node in nodes]
     if selector in ids:
         return selector
-    matches = [node["id"] for node in nodes
-               if node.get("name") == selector
-               or any(member.get("id") == selector for member in node.get("members", []))]
-    if len(matches) == 1:
-        return matches[0]
-    if not matches:
-        raise PlanError(f"--only {selector}: no such node in this bundle's plan.")
-    raise PlanError(f"--only {selector} is ambiguous: {', '.join(matches)}.")
+    raise PlanError(f"--only {selector}: no such node in this bundle's plan.")
 
 
 def closure(nodes: Sequence[dict], selectors: Sequence[str]) -> List[dict]:

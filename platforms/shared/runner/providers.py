@@ -11,6 +11,7 @@ import os
 import re
 import shlex
 import shutil
+import sys
 import tempfile
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -21,19 +22,6 @@ from .model import (
 
 Capture = Callable[..., Tuple[int, str, str]]
 Interactive = Callable[..., int]
-
-
-def parse_target(target: object) -> Tuple[str, Optional[str], Optional[str]]:
-    """Return (kind, provider, package) where kind is package/manual/none."""
-    if not isinstance(target, str) or not target:
-        return "none", None, None
-    if target.startswith("https://"):
-        return "manual", None, target
-    if "@" in target:
-        provider, package = target.split("@", 1)
-        if provider and package:
-            return "package", provider, package
-    return "none", None, None
 
 
 WINGET_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9.+_-]*")
@@ -47,12 +35,9 @@ def verification_argv(record: object) -> Tuple[Optional[List[str]], str]:
     """Validate a catalog verification record against the read-only allowlist."""
     if not isinstance(record, dict):
         return None, "no verification is cataloged"
-    status = record.get("status")
-    if status != "verified":
-        return None, f"verification is {status or 'unsupported'}"
     command = record.get("command")
     if not isinstance(command, str) or not command.strip():
-        return None, "verified check is missing its command"
+        return None, "verification check is missing its command"
     try:
         argv = shlex.split(command)
     except ValueError:
@@ -109,7 +94,7 @@ def valid_program_file(pattern: object, platform: str) -> bool:
 
 def program_files(record: object) -> List[str]:
     """The cataloged alternatives; any one of them proves the app's files exist."""
-    if not isinstance(record, dict) or record.get("status") != "verified":
+    if not isinstance(record, dict):
         return []
     return list(record.get("files") or [])
 
@@ -195,7 +180,7 @@ class HomebrewProvider(Provider):
         if provider == "homebrew-cask":
             command.append("--cask")
         command.append(package)
-        print(f"    $ brew install {'--cask ' if provider == 'homebrew-cask' else ''}{package}", flush=True)
+        print(f"    $ brew install {'--cask ' if provider == 'homebrew-cask' else ''}{package}", file=sys.stderr, flush=True)
         if self._interactive(command, env=self.INSTALL_ENV) != 0:
             return Result(FAILED, f"brew install failed ({package})")
         return Result(CONVERGED, "installed")
@@ -265,7 +250,7 @@ class WingetProvider(Provider):
         return f"{package} (version not reported)"
 
     def install(self, provider: str, package: str) -> Result:
-        print(f"    $ winget install {package}", flush=True)
+        print(f"    $ winget install {package}", file=sys.stderr, flush=True)
         code = self._interactive([
             self._which("winget"), "install", "--id", package, "--exact", "--source", self._source(provider),
             # Without --no-upgrade, winget upgrades a package that is already there.
@@ -324,7 +309,7 @@ class ChocolateyProvider(Provider):
         return None
 
     def install(self, provider: str, package: str) -> Result:
-        print(f"    $ choco install {package}", flush=True)
+        print(f"    $ choco install {package}", file=sys.stderr, flush=True)
         return self._elevated_install(package)
 
     def unmanaged(self, managed: Dict[str, set]) -> Optional[List[str]]:
@@ -364,15 +349,13 @@ class AptProvider(Provider):
 
 def probe_application(node: dict, providers: Sequence[Provider], platform: str,
                       capture: Capture = process.capture) -> Result:
-    kind, provider_name, package = parse_target(node.get("target"))
-    if kind == "none":
-        return Result(UNSUPPORTED, f"no {platform} target is cataloged")
-    files = program_files(node.get("verification"))
+    provider_name, package = node.get("provider"), node.get("package")
+    files = program_files(node.get("verify"))
     found = find_program_file(files, platform)
-    if kind == "manual":
+    if provider_name == "manual":
         if found:
             return Result(CONVERGED, f"installed by hand, found {found}")
-        return Result(MANUAL, f"manual installation: {package}")
+        return Result(MANUAL, f"manual installation: {node.get('url')}")
     provider = _provider_for(providers, provider_name)
     if provider is None:
         return Result(UNSUPPORTED, f"provider '{provider_name}' is not implemented for {platform}")
@@ -380,11 +363,11 @@ def probe_application(node: dict, providers: Sequence[Provider], platform: str,
         return Result(FAILED, f"{provider_name} tooling is unavailable")
     version = provider.installed_version(provider_name, package)
     if version is None:
-        return Result(MISSING, f"not installed ({node.get('target')})")
+        return Result(MISSING, f"not installed ({provider_name}: {package})")
     if files and not found:
         return Result(FAILED, f"installed {version}, but no program file at: {', '.join(map(str, files))}. "
-                              "Reinstall it, or correct catalog/verification.yaml if it is installed elsewhere")
-    passed, detail = run_verification(node.get("verification"), capture=capture)
+                              "Reinstall it, or correct the catalog verify.files if it is installed elsewhere")
+    passed, detail = run_verification(node.get("verify"), capture=capture)
     if passed is None and found:
         return Result(CONVERGED, f"{version}; found {found}")
     if passed is None:
@@ -397,8 +380,8 @@ def probe_application(node: dict, providers: Sequence[Provider], platform: str,
 
 
 def apply_application(node: dict, providers: Sequence[Provider]) -> Optional[Result]:
-    kind, provider_name, package = parse_target(node.get("target"))
-    if kind != "package":
+    provider_name, package = node.get("provider"), node.get("package")
+    if provider_name == "manual" or not package:
         return None
     provider = _provider_for(providers, provider_name)
     if provider is None or not provider.available():
@@ -409,10 +392,10 @@ def apply_application(node: dict, providers: Sequence[Provider]) -> Optional[Res
 def managed_packages(nodes: Sequence[dict]) -> Dict[str, set]:
     managed: Dict[str, set] = {}
     for node in nodes:
-        if node.get("type") != "application":
+        if node.get("kind") != "package":
             continue
-        kind, provider, package = parse_target(node.get("target"))
-        if kind == "package":
+        provider, package = node.get("provider"), node.get("package")
+        if provider != "manual" and package:
             managed.setdefault(provider, set()).add(package)
     return managed
 

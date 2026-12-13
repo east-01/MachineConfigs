@@ -1,0 +1,8 @@
+# Every Windows installation.
+windows-base:
+  - windows.strip-onedrive
+
+# Every installation: the TalosVPN tunnel plus endpoint switching.
+wireguard:
+  - wireguard.talos-tunnel
+  - wireguard.endpoint-switch

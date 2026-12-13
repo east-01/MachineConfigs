@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -23,11 +24,8 @@ from runner import process  # noqa: E402
 
 
 def node(identifier, depends_on=(), **extra):
-    node_type = {"app": "application", "config": "configuration", "check": "readiness"}[
-        identifier.split(":", 1)[0]
-    ]
-    return {"id": identifier, "type": node_type, "name": identifier.split(":", 1)[1],
-            "depends_on": list(depends_on), "selected_via": [], **extra}
+    return {"id": identifier, "kind": "test-kind", "name": identifier,
+            "section": "Configurations", "depends_on": list(depends_on), "selected_via": [], **extra}
 
 
 class FakeAdapter:
@@ -66,6 +64,12 @@ class FakeAdapter:
             self.states[node["id"]] = (CONVERGED, "session ok")
         return outcome
 
+    def replace(self, node):
+        outcome = self.apply(node)
+        if outcome is not None and outcome.status == CONVERGED:
+            outcome.detail = "backup: /managed/backup/old.123"
+        return outcome
+
     def unmanaged_inventory(self, nodes):
         return self.unmanaged
 
@@ -88,114 +92,188 @@ class ProcessTests(unittest.TestCase):
         self.assertEqual(missing.status, FAILED)
         self.assertIn("not available", missing.detail)
 
+    def test_replacement_preserves_backup_receipt_and_failure(self):
+        with patch.object(process, "capture", return_value=(
+                0, "Backed up current file to /managed/backup/old.\nInstalled.\n", "")):
+            result = process.consumer_replace(["consumer", "replace"])
+        self.assertEqual(result.status, CONVERGED)
+        self.assertIn("/managed/backup/old", result.detail)
+        with patch.object(process, "capture", return_value=(5, "", "symlink refused")):
+            self.assertEqual(process.consumer_replace(["consumer", "replace"]).status, DRIFT)
+
+    def test_noisy_stdout_does_not_hide_stderr_failure_or_deadlock(self):
+        script = ("import sys; sys.stdout.write('x' * 200000); sys.stdout.flush(); "
+                  "sys.stderr.write('specific failure\\n'); sys.exit(4)")
+        with patch.object(process.sys, "stderr", io.StringIO()) as forwarded, \
+                patch.object(process.sys, "stdout", io.StringIO()) as stdout:
+            result = process.consumer_apply([sys.executable, "-c", script])
+        self.assertEqual(result.status, MISSING)
+        self.assertIn("specific failure", result.detail)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertIn("x" * 1024, forwarded.getvalue())
+
+    def test_json_stdout_survives_real_package_and_consumer_children(self):
+        script = textwrap.dedent("""
+            import sys
+            from pathlib import Path
+            sys.path.insert(0, sys.argv[1])
+            from runner import cli, process, providers
+            from runner.adapter import Adapter
+            from runner.model import Result, CONVERGED, MISSING
+            root, mode = Path(sys.argv[2]), sys.argv[3]
+            state = {"installed": False}
+            child = [sys.executable, "-c",
+                     "import sys; print('CHILD_OUTPUT'); sys.stderr.write('CHILD_DIAGNOSTIC\\\\n')"]
+            def capture(argv, **kwargs):
+                if "list" in argv:
+                    return (0, "git 1.0", "") if state["installed"] else (1, "", "")
+                return 0, "", ""
+            def install(argv, env=None):
+                state["installed"] = True
+                return process.interactive(child, env=env)
+            class TestAdapter(Adapter):
+                platform = "macos"
+                def host_facts(self):
+                    return {}
+                def unmanaged_inventory(self, nodes):
+                    return []
+                def probe_configuration(self, node):
+                    return Result(CONVERGED if state["installed"] else MISSING, "consumer")
+                def apply_configuration(self, node):
+                    state["installed"] = True
+                    return process.consumer_apply(child)
+            adapter = TestAdapter(root)
+            adapter.providers = [providers.HomebrewProvider(capture, install, lambda _: "brew")]
+            raise SystemExit(cli.main(["--root", str(root), "--platform", "macos", "--profile", "test",
+                                       "--apply", "--json"], adapter=adapter))
+        """)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for kind in ("package", "custom-consumer"):
+                item = node("test.item", kind=kind)
+                if kind == "package":
+                    item.update(provider="homebrew-formula", package="git", reapply_on_failed=False)
+                (root / "execution-plan.json").write_text(json.dumps({
+                    "schema_version": 2, "profile": "test", "platform": "macos", "nodes": [item]}))
+                with self.subTest(kind=kind):
+                    result = subprocess.run(
+                        [sys.executable, "-c", script, str(ROOT / "platforms/shared"), str(root), kind],
+                        capture_output=True, text=True, timeout=30)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    document = json.loads(result.stdout)
+                    self.assertTrue(document["converged"])
+                    self.assertNotIn("CHILD_OUTPUT", result.stdout)
+                    self.assertIn("CHILD_OUTPUT", result.stderr)
+                    self.assertIn("CHILD_DIAGNOSTIC", result.stderr)
+
 
 class EngineTests(unittest.TestCase):
     def test_audit_never_applies_and_reports_blocked_with_observed_state(self):
-        nodes = [node("app:op"), node("config:keys", ["app:op"])]
-        adapter = FakeAdapter({"app:op": (MISSING, "not installed"),
-                               "config:keys": (MISSING, "no file")})
+        nodes = [node("package.op"), node("ssh.keys", ["package.op"])]
+        adapter = FakeAdapter({"package.op": (MISSING, "not installed"),
+                               "ssh.keys": (MISSING, "no file")})
         reports = engine.audit(nodes, adapter)
         self.assertEqual(adapter.applied, [])
         self.assertEqual([r.status for r in reports], [MISSING, BLOCKED])
-        self.assertEqual(reports[1].blocked_by, ["app:op"])
+        self.assertEqual(reports[1].blocked_by, ["package.op"])
         self.assertIn("no file", reports[1].observed)
 
     def test_audit_reports_converged_even_when_a_dependency_is_not_ready(self):
-        nodes = [node("check:tunnel"), node("config:smb", ["check:tunnel"])]
-        adapter = FakeAdapter({"check:tunnel": (MISSING, "no handshake"),
-                               "config:smb": (CONVERGED, "keychain ok")})
+        nodes = [node("wireguard.path"), node("network.smb", ["wireguard.path"])]
+        adapter = FakeAdapter({"wireguard.path": (MISSING, "no handshake"),
+                               "network.smb": (CONVERGED, "keychain ok")})
         statuses = [r.status for r in engine.audit(nodes, adapter)]
         self.assertEqual(statuses, [MISSING, CONVERGED])
 
     def test_apply_converges_dependencies_first_then_dependents(self):
-        nodes = [node("app:op"), node("config:keys", ["app:op"])]
-        adapter = FakeAdapter({"app:op": (MISSING, ""), "config:keys": (MISSING, "")})
+        nodes = [node("package.op"), node("ssh.keys", ["package.op"])]
+        adapter = FakeAdapter({"package.op": (MISSING, ""), "ssh.keys": (MISSING, "")})
         reports = engine.apply(nodes, adapter)
-        self.assertEqual(adapter.applied, ["app:op", "config:keys"])
+        self.assertEqual(adapter.applied, ["package.op", "ssh.keys"])
         self.assertEqual([r.status for r in reports], [CONVERGED, CONVERGED])
 
     def test_failure_blocks_only_transitive_dependents(self):
         nodes = [
-            node("app:a"), node("config:b", ["app:a"]), node("config:c", ["config:b"]),
-            node("app:independent"),
+            node("package.a"), node("test.b", ["package.a"]), node("test.c", ["test.b"]),
+            node("package.independent"),
         ]
         adapter = FakeAdapter(
-            {"app:a": (MISSING, ""), "config:b": (MISSING, ""), "config:c": (MISSING, ""),
-             "app:independent": (MISSING, "")},
-            apply_results={"app:a": Result(FAILED, "brew install failed")},
+            {"package.a": (MISSING, ""), "test.b": (MISSING, ""), "test.c": (MISSING, ""),
+             "package.independent": (MISSING, "")},
+            apply_results={"package.a": Result(FAILED, "brew install failed")},
         )
         reports = {r.id: r for r in engine.apply(nodes, adapter)}
-        self.assertEqual(reports["app:a"].status, FAILED)
-        self.assertEqual(reports["config:b"].status, BLOCKED)
-        self.assertEqual(reports["config:c"].status, BLOCKED)
-        self.assertEqual(reports["config:c"].blocked_by, ["config:b"])
-        self.assertEqual(reports["app:independent"].status, CONVERGED)
-        self.assertEqual(adapter.applied, ["app:a", "app:independent"])
+        self.assertEqual(reports["package.a"].status, FAILED)
+        self.assertEqual(reports["test.b"].status, BLOCKED)
+        self.assertEqual(reports["test.c"].status, BLOCKED)
+        self.assertEqual(reports["test.c"].blocked_by, ["test.b"])
+        self.assertEqual(reports["package.independent"].status, CONVERGED)
+        self.assertEqual(adapter.applied, ["package.a", "package.independent"])
 
     def test_drift_is_never_applied(self):
-        nodes = [node("config:ssh")]
-        adapter = FakeAdapter({"config:ssh": (DRIFT, "fragment modified")})
+        nodes = [node("ssh.config")]
+        adapter = FakeAdapter({"ssh.config": (DRIFT, "fragment modified")})
         reports = engine.apply(nodes, adapter)
         self.assertEqual(adapter.applied, [])
         self.assertEqual(reports[0].status, DRIFT)
         self.assertIn("refused", reports[0].action)
 
     def test_converged_nodes_are_left_alone_unless_marked_for_refresh(self):
-        nodes = [node("config:a"), node("config:keys", refresh_on_apply=True)]
+        nodes = [node("test.a"), node("ssh.keys", refresh_on_apply=True)]
         adapter = FakeAdapter({})
         reports = engine.apply(nodes, adapter)
-        self.assertEqual(adapter.applied, ["config:keys"])
+        self.assertEqual(adapter.applied, ["ssh.keys"])
         self.assertEqual(reports[0].action, "already in place")
 
     def test_non_interactive_skips_prompting_nodes(self):
-        nodes = [node("config:tunnel", interactive=True)]
-        adapter = FakeAdapter({"config:tunnel": (MISSING, "no config")})
+        nodes = [node("wireguard.tunnel", interactive=True)]
+        adapter = FakeAdapter({"wireguard.tunnel": (MISSING, "no config")})
         reports = engine.apply(nodes, adapter, interactive=False)
         self.assertEqual(reports[0].status, SKIPPED)
         self.assertEqual(adapter.applied, [])
 
     def test_installed_but_unchecked_is_manual_and_still_gates_dependents_open(self):
-        nodes = [node("app:firefox"), node("config:prefs", ["app:firefox"])]
-        adapter = FakeAdapter({"app:firefox": (MANUAL, "installed; verify manually", True),
-                               "config:prefs": (MISSING, "")})
+        nodes = [node("package.firefox"), node("test.prefs", ["package.firefox"])]
+        adapter = FakeAdapter({"package.firefox": (MANUAL, "installed; verify manually", True),
+                               "test.prefs": (MISSING, "")})
         reports = engine.apply(nodes, adapter)
         self.assertEqual([r.status for r in reports], [MANUAL, CONVERGED])
         self.assertEqual(reports[0].action, "already in place; verify manually")
-        self.assertNotIn("app:firefox", adapter.applied)
+        self.assertNotIn("package.firefox", adapter.applied)
         # Manual items are reviewed by hand; they do not hold back convergence.
         self.assertTrue(report.is_converged(reports))
         self.assertEqual(report.root_causes(reports), [])
-        self.assertEqual([r.id for r in report.manual_review(reports)], ["app:firefox"])
-        audited = engine.audit(nodes, FakeAdapter({"app:firefox": (MANUAL, "installed", True),
-                                                   "config:prefs": (MISSING, "")}))
+        self.assertEqual([r.id for r in report.manual_review(reports)], ["package.firefox"])
+        audited = engine.audit(nodes, FakeAdapter({"package.firefox": (MANUAL, "installed", True),
+                                                   "test.prefs": (MISSING, "")}))
         self.assertEqual([r.status for r in audited], [MANUAL, MISSING])
 
     def test_manual_install_that_is_absent_still_blocks_dependents(self):
-        nodes = [node("app:xcode"), node("config:cli", ["app:xcode"])]
-        adapter = FakeAdapter({"app:xcode": (MANUAL, "manual installation: https://x"),
-                               "config:cli": (MISSING, "")})
+        nodes = [node("package.xcode"), node("test.cli", ["package.xcode"])]
+        adapter = FakeAdapter({"package.xcode": (MANUAL, "manual installation: https://x"),
+                               "test.cli": (MISSING, "")})
         reports = engine.apply(nodes, adapter)
         self.assertEqual([r.status for r in reports], [MANUAL, BLOCKED])
         self.assertEqual(adapter.applied, [])
         self.assertFalse(report.is_converged(reports))  # the blocked dependent holds it back
         self.assertEqual([r.id for r in report.root_causes(reports)], [])
-        self.assertEqual([r.id for r in report.manual_review(reports)], ["app:xcode"])
+        self.assertEqual([r.id for r in report.manual_review(reports)], ["package.xcode"])
 
     def test_no_remediation_keeps_status_and_says_so(self):
-        nodes = [node("check:path")]
-        adapter = FakeAdapter({"check:path": (MISSING, "no handshake")},
-                              apply_results={"check:path": None})
+        nodes = [node("wireguard.path")]
+        adapter = FakeAdapter({"wireguard.path": (MISSING, "no handshake")},
+                              apply_results={"wireguard.path": None})
         result = engine.apply(nodes, adapter)[0]
         self.assertEqual(result.status, MISSING)
         self.assertEqual(result.action, "no automatic remediation")
 
     def test_warning_never_blocks_and_still_counts_as_converged(self):
-        nodes = [node("check:filevault", advisory=True), node("config:ssh", ["check:filevault"])]
-        adapter = FakeAdapter({"check:filevault": (WARNING, "FileVault is On."),
-                               "config:ssh": (MISSING, "sshd off")})
+        nodes = [node("filevault.boot", advisory=True), node("ssh.config", ["filevault.boot"])]
+        adapter = FakeAdapter({"filevault.boot": (WARNING, "FileVault is On."),
+                               "ssh.config": (MISSING, "sshd off")})
         reports = engine.apply(nodes, adapter)
         self.assertEqual([r.status for r in reports], [WARNING, CONVERGED])
-        self.assertEqual(adapter.applied, ["config:ssh"])  # advisory node is never applied
+        self.assertEqual(adapter.applied, ["ssh.config"])  # advisory node is never applied
         self.assertIn("advisory", reports[0].action)
         self.assertTrue(report.is_converged(reports))
         self.assertEqual(report.root_causes(reports), [])
@@ -203,16 +281,16 @@ class EngineTests(unittest.TestCase):
     def test_advisory_probe_failure_degrades_to_warning(self):
         class Broken(FakeAdapter):
             def probe(self, node):
-                if node["id"] == "check:filevault":
+                if node["id"] == "filevault.boot":
                     raise RuntimeError("fdesetup missing")
                 return super().probe(node)
-        nodes = [node("check:filevault", advisory=True), node("config:ssh", ["check:filevault"])]
+        nodes = [node("filevault.boot", advisory=True), node("ssh.config", ["filevault.boot"])]
         reports = engine.audit(nodes, Broken({}))
         self.assertEqual([r.status for r in reports], [WARNING, CONVERGED])
         self.assertIn("could not be checked", reports[0].detail)
 
     def test_unsupported_plan_nodes_are_not_probed(self):
-        nodes = [node("config:x", supported=False, detail="no consumer")]
+        nodes = [node("test.x", supported=False, detail="no consumer")]
         adapter = FakeAdapter({})
         self.assertEqual(engine.audit(nodes, adapter)[0].status, UNSUPPORTED)
         self.assertEqual(adapter.probed, [])
@@ -221,25 +299,26 @@ class EngineTests(unittest.TestCase):
         class Broken(FakeAdapter):
             def probe(self, node):
                 raise RuntimeError("boom")
-        self.assertEqual(engine.audit([node("app:a")], Broken({}))[0].status, FAILED)
+        self.assertEqual(engine.audit([node("package.a")], Broken({}))[0].status, FAILED)
 
     def test_dry_run_classifies_statically(self):
         reports = engine.plan_only([
-            node("app:xcode", target="https://developer.apple.com/xcode/"),
-            node("app:none", target=None),
-            node("app:git", target="homebrew-formula@git"),
+            node("package.xcode", detail="manual installation: https://developer.apple.com/xcode/"),
+            node("package.none", supported=False, detail="no consumer"),
+            node("package.git", detail="homebrew-formula: git"),
         ])
-        self.assertEqual([r.status for r in reports], [MANUAL, UNSUPPORTED, "PLANNED"])
+        self.assertEqual([r.status for r in reports], ["PLANNED", UNSUPPORTED, "PLANNED"])
+        self.assertEqual(reports[-1].detail, "homebrew-formula: git")
 
 
 class AuditTestOrSkipTests(unittest.TestCase):
     """An interactive readiness check is tested or skipped, never just failed."""
 
-    SESSION = "check:session"
+    SESSION = "onepassword.session"
 
     def nodes(self):
-        return [node("app:op"), node(self.SESSION, ["app:op"], interactive=True),
-                node("config:keys", ["app:op", self.SESSION])]
+        return [node("package.op"), node(self.SESSION, ["package.op"], interactive=True, live_testable=True),
+                node("ssh.keys", ["package.op", self.SESSION])]
 
     def audit(self, adapter, answer=None):
         asked = []
@@ -270,10 +349,10 @@ class AuditTestOrSkipTests(unittest.TestCase):
 
     def test_skip_does_not_hide_a_missing_dependent(self):
         reports, _ = self.audit(FakeAdapter({self.SESSION: (MISSING, "signed out"),
-                                             "config:keys": (MISSING, "no file")}), answer=False)
-        self.assertEqual(reports["config:keys"].status, MISSING)
+                                             "ssh.keys": (MISSING, "no file")}), answer=False)
+        self.assertEqual(reports["ssh.keys"].status, MISSING)
         self.assertFalse(report.is_converged(list(reports.values())))
-        self.assertEqual([r.id for r in report.root_causes(list(reports.values()))], ["config:keys"])
+        self.assertEqual([r.id for r in report.root_causes(list(reports.values()))], ["ssh.keys"])
 
     def test_successful_test_is_reprobed(self):
         adapter = FakeAdapter({self.SESSION: (MISSING, "signed out")})
@@ -293,7 +372,7 @@ class AuditTestOrSkipTests(unittest.TestCase):
                 self.assertFalse(report.is_converged(list(reports.values())))
 
     def test_setup_problems_are_never_skippable(self):
-        for states, status in (({"app:op": (MISSING, ""), self.SESSION: (MISSING, "no op")}, BLOCKED),
+        for states, status in (({"package.op": (MISSING, ""), self.SESSION: (MISSING, "no op")}, BLOCKED),
                                ({self.SESSION: (FAILED, "bad override")}, FAILED)):
             with self.subTest(status=status):
                 reports, asked = self.audit(FakeAdapter(states), answer=False)
@@ -301,8 +380,8 @@ class AuditTestOrSkipTests(unittest.TestCase):
                 self.assertFalse(report.is_converged(list(reports.values())))
 
     def test_only_interactive_readiness_checks_are_asked_about(self):
-        nodes = [node("check:path"), node("config:tunnel", interactive=True)]
-        adapter = FakeAdapter({"check:path": (MISSING, ""), "config:tunnel": (MISSING, "")})
+        nodes = [node("wireguard.path"), node("wireguard.tunnel", interactive=True)]
+        adapter = FakeAdapter({"wireguard.path": (MISSING, ""), "wireguard.tunnel": (MISSING, "")})
         reports = engine.audit(nodes, adapter, ask=lambda *_: self.fail("asked"))
         self.assertEqual([r.status for r in reports], [MISSING, MISSING])
 
@@ -319,34 +398,216 @@ class Terminal(io.StringIO):
         return True
 
 
+class TraitAndReplacementTests(unittest.TestCase):
+    def test_failed_no_reapply_node_is_blocked_by_failed_prerequisite(self):
+        for kind in ("package", "invented-kind"):
+            with self.subTest(kind=kind):
+                nodes = [
+                    node("package.chocolatey", kind=kind, reapply_on_failed=False),
+                    node("package.rustdesk", ["package.chocolatey"], kind=kind, reapply_on_failed=False),
+                    node("test.downstream", ["package.rustdesk"], kind=kind),
+                    node("test.independent", kind=kind, reapply_on_failed=False),
+                ]
+                adapter = FakeAdapter({
+                    "package.chocolatey": (FAILED, "manager installation failed"),
+                    "package.rustdesk": (FAILED, "chocolatey tooling is unavailable"),
+                    "test.downstream": (MISSING, "not configured"),
+                    "test.independent": (FAILED, "installed, but verification failed"),
+                })
+                reports = engine.apply(nodes, adapter)
+                self.assertEqual([item.status for item in reports], [FAILED, BLOCKED, BLOCKED, FAILED])
+                self.assertEqual(reports[1].blocked_by, ["package.chocolatey"])
+                self.assertEqual(reports[1].observed, "FAILED: chocolatey tooling is unavailable")
+                self.assertEqual(reports[1].action, "not attempted")
+                self.assertEqual([item.id for item in report.root_causes(reports)],
+                                 ["package.chocolatey", "test.independent"])
+                self.assertEqual(adapter.applied, [], "failed installed nodes must never be reinstalled")
+
+    def test_manual_and_unsupported_classification_survives_failed_prerequisite(self):
+        for status in (MANUAL, UNSUPPORTED):
+            with self.subTest(status=status):
+                nodes = [node("test.root", reapply_on_failed=False),
+                         node("test.child", ["test.root"], reapply_on_failed=False)]
+                adapter = FakeAdapter({"test.root": (FAILED, "failed"),
+                                       "test.child": (status, "outside automation")})
+                reports = engine.apply(nodes, adapter)
+                self.assertEqual(reports[1].status, status)
+                self.assertEqual(adapter.applied, [])
+
+    def test_engine_never_even_reads_kind_or_type(self):
+        class NoBehaviorDiscriminator(dict):
+            def get(self, key, default=None):
+                if key in {"kind", "type", "check", "target"}:
+                    raise AssertionError(f"engine inspected {key}")
+                return super().get(key, default)
+            def __getitem__(self, key):
+                if key in {"kind", "type", "check", "target"}:
+                    raise AssertionError(f"engine inspected {key}")
+                return super().__getitem__(key)
+        item = NoBehaviorDiscriminator(node("test.item", detail="plan detail",
+                                            live_testable=True, reapply_on_failed=False))
+        self.assertEqual(engine.plan_only([item])[0].detail, "plan detail")
+        adapter = FakeAdapter({"test.item": (MISSING, "live test")})
+        self.assertEqual(engine.audit([item], adapter, ask=lambda *_: True)[0].status, CONVERGED)
+        adapter = FakeAdapter({"test.item": (FAILED, "broken")})
+        self.assertEqual(engine.apply([item], adapter)[0].status, FAILED)
+        item["replace_on_drift"] = True
+        adapter = FakeAdapter({"test.item": (DRIFT, "edited")})
+        self.assertEqual(engine.apply([item], adapter, ask=lambda *_: True)[0].status, CONVERGED)
+
+    def test_report_sections_follow_traits_not_kinds(self):
+        reports = engine.audit([node("one.item", kind="package", section="Configurations"),
+                                node("two.item", kind="unknown", section="Applications")], FakeAdapter({}))
+        document = report.build_document("audit", {}, reports, {}, {}, None, "now")
+        text = report.render_text(document, reports, color=False)
+        applications, configurations = text.split("Applications\n", 1)[1].split("Configurations\n", 1)
+        self.assertIn("two.item", applications)
+        self.assertNotIn("one.item", applications)
+        self.assertIn("one.item", configurations)
+
+    def test_engine_behavior_uses_traits_not_kind_or_type(self):
+        for kind in ("package", "onepassword-session", "invented-kind"):
+            with self.subTest(kind=kind):
+                item = node("test.item", kind=kind, reapply_on_failed=False)
+                adapter = FakeAdapter({"test.item": (FAILED, "invalid")})
+                self.assertEqual(engine.apply([item], adapter)[0].status, FAILED)
+                self.assertEqual(adapter.applied, [])
+                item["reapply_on_failed"] = True
+                self.assertEqual(engine.apply([item], adapter)[0].status, CONVERGED)
+                item["live_testable"] = True
+                adapter = FakeAdapter({"test.item": (MISSING, "not tested")})
+                self.assertEqual(engine.audit([item], adapter, ask=lambda *_: True)[0].status, CONVERGED)
+                self.assertEqual(adapter.tested, ["test.item"])
+
+    def test_replace_requires_consent_trait_and_interactivity(self):
+        for trait, interactive, answer, expected in (
+            (True, True, True, CONVERGED), (True, True, False, DRIFT),
+            (True, True, None, DRIFT), (True, False, True, DRIFT),
+            (False, True, True, DRIFT),
+        ):
+            with self.subTest(trait=trait, interactive=interactive, answer=answer):
+                item = node("ssh.config", replace_on_drift=trait)
+                adapter = FakeAdapter({"ssh.config": (DRIFT, "edited")})
+                asked = []
+                def ask(*_):
+                    asked.append(True)
+                    return answer
+                result = engine.apply([item], adapter, interactive=interactive,
+                                      ask=ask if answer is not None else None)[0]
+                self.assertEqual(result.status, expected)
+                self.assertEqual(bool(adapter.applied), expected == CONVERGED)
+                if expected == CONVERGED:
+                    self.assertIn("/managed/backup/old.123", result.detail)
+                    self.assertEqual(adapter.probed, ["ssh.config", "ssh.config"])
+                if not trait or not interactive:
+                    self.assertFalse(asked)
+
+    def test_audit_never_replaces_or_prompts(self):
+        item = node("ssh.config", replace_on_drift=True)
+        adapter = FakeAdapter({"ssh.config": (DRIFT, "edited")})
+        result = engine.audit([item], adapter, ask=lambda *_: self.fail("prompted"))[0]
+        self.assertEqual(result.status, DRIFT)
+        self.assertIn("--apply", result.detail)
+        self.assertFalse(adapter.applied)
+
+    def test_replacement_refusal_and_failed_reprobe_stay_unresolved(self):
+        item = node("ssh.config", replace_on_drift=True)
+        adapter = FakeAdapter({"ssh.config": (DRIFT, "edited")},
+                              apply_results={"ssh.config": Result(DRIFT, "symlink refused")})
+        result = engine.apply([item], adapter, ask=lambda *_: True)[0]
+        self.assertEqual((result.status, result.detail), (DRIFT, "symlink refused"))
+        class NotFixed(FakeAdapter):
+            def replace(self, _):
+                return Result(CONVERGED, "backup: /managed/backup/saved")
+        result = engine.apply([item], NotFixed({"ssh.config": (DRIFT, "still edited")}),
+                              ask=lambda *_: True)[0]
+        self.assertEqual(result.status, DRIFT)
+        self.assertIn("/managed/backup/saved", result.detail)
+
+    def test_replace_prompt_defaults_no_and_only_accepts_yes_on_stderr(self):
+        for answer, expected in (("y\n", True), ("YES\n", True), ("n\n", False),
+                                 ("\n", False), ("", False), ("maybe\n", False)):
+            with self.subTest(answer=answer), patch.object(cli.sys, "stdin", Terminal(answer)):
+                err = Terminal()
+                self.assertEqual(cli.replace_prompt(err)(node("ssh.config"), Result(DRIFT)), expected)
+                self.assertIn("[y/N]", err.getvalue())
+        with patch.object(cli.sys, "stdin", io.StringIO("y\n")):
+            self.assertIsNone(cli.replace_prompt(Terminal()))
+        with patch.object(cli.sys, "stdin", Terminal("y\n")):
+            self.assertIsNone(cli.replace_prompt(io.StringIO()))
+
+    def test_cli_apply_json_keeps_prompt_off_stdout(self):
+        for answer, flags, expected in (("y\n", [], CONVERGED), ("n\n", [], DRIFT),
+                                         ("\n", [], DRIFT), ("", [], DRIFT),
+                                         ("y\n", ["--non-interactive"], DRIFT)):
+            with self.subTest(answer=answer, flags=flags), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                item = node("ssh.config", replace_on_drift=True)
+                (root / "execution-plan.json").write_text(json.dumps({
+                    "schema_version": 2, "profile": "test", "platform": "macos", "nodes": [item]}))
+                out, err = io.StringIO(), Terminal()
+                adapter = FakeAdapter({"ssh.config": (DRIFT, "edited")})
+                with patch.object(cli.sys, "stdin", Terminal(answer)):
+                    code = cli.main(["--root", str(root), "--platform", "macos", "--profile", "test",
+                                     "--apply", "--json", *flags], adapter=adapter, out=out, err=err)
+                document = json.loads(out.getvalue())
+                self.assertEqual(document["nodes"][0]["status"], expected)
+                self.assertEqual(code, 0 if expected == CONVERGED else 4)
+                self.assertEqual("[y/N]" in err.getvalue(), not flags)
+
+
 class PlanTests(unittest.TestCase):
     def setUp(self):
         self.nodes = [
-            node("app:op"), node("app:git"),
-            node("check:session", ["app:op"]),
-            node("config:keys", ["app:op", "check:session"]),
-            node("config:zsh-profile-snippets", members=[{"id": "zsh.example"}]),
+            node("package.op"), node("package.git"),
+            node("onepassword.session", ["package.op"]),
+            node("ssh.keys", ["package.op", "onepassword.session"]),
+            node("shell.zsh-loader", members=[{"id": "zsh.example"}]),
+            node("zsh.example", ["shell.zsh-loader"]),
         ]
 
     def test_only_selects_closure_in_plan_order(self):
-        selected = [n["id"] for n in plan_module.closure(self.nodes, ["config:keys"])]
-        self.assertEqual(selected, ["app:op", "check:session", "config:keys"])
+        selected = [n["id"] for n in plan_module.closure(self.nodes, ["ssh.keys"])]
+        self.assertEqual(selected, ["package.op", "onepassword.session", "ssh.keys"])
 
-    def test_only_accepts_bare_and_member_ids(self):
-        self.assertEqual(plan_module.resolve_selector("git", self.nodes), "app:git")
+    def test_only_accepts_exact_ids_and_snippets_are_own_nodes(self):
+        self.assertEqual(plan_module.resolve_selector("package.git", self.nodes), "package.git")
         self.assertEqual(plan_module.resolve_selector("zsh.example", self.nodes),
-                         "config:zsh-profile-snippets")
-        with self.assertRaises(plan_module.PlanError):
-            plan_module.resolve_selector("nope", self.nodes)
+                         "zsh.example")
+        for identifier in ("git", "app:git", "nope"):
+            with self.assertRaises(plan_module.PlanError):
+                plan_module.resolve_selector(identifier, self.nodes)
 
     def test_load_plan_rejects_out_of_order_nodes(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "execution-plan.json"
-            path.write_text(json.dumps({"schema_version": 1, "nodes": [
-                node("config:b", ["app:a"]), node("app:a"),
+            path.write_text(json.dumps({"schema_version": 2, "nodes": [
+                node("ssh.b", ["package.a"]), node("package.a"),
             ]}), encoding="utf-8")
             with self.assertRaisesRegex(plan_module.PlanError, "not dependency-ordered"):
                 plan_module.load_plan(path)
+
+    def test_schema_two_rejects_old_types_versions_and_malformed_dependencies(self):
+        cases = [
+            {"schema_version": 1, "nodes": []},
+            {"schema_version": 2, "nodes": [node("package.git", type="application")]},
+            {"schema_version": 2, "nodes": [{"id": "package.git", "kind": None}]},
+            {"schema_version": 2, "nodes": [node("package.git", depends_on="bad")]},
+            {"schema_version": 2, "nodes": [node("app:git")]},
+            {"schema_version": 2, "nodes": [node("ssh.config", replace_on_drift="yes")]},
+            {"schema_version": 2, "nodes": [node("package.git", target="winget@Git.Git")]},
+            {"schema_version": 2, "nodes": [node("ssh.config", args="not an argv list")]},
+            {"schema_version": 2, "nodes": [node("ssh.config", selected_via=42)]},
+            {"schema_version": 2, "nodes": [node("ssh.config", section=None)]},
+            {"schema_version": 2, "nodes": [{"id": "ssh.config", "kind": "ssh-config"}]},
+        ]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "plan.json"
+            for document in cases:
+                with self.subTest(document=document):
+                    path.write_text(json.dumps(document))
+                    with self.assertRaises(plan_module.PlanError):
+                        plan_module.load_plan(path)
 
 
 class CliTests(unittest.TestCase):
@@ -354,9 +615,9 @@ class CliTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         (self.root / "execution-plan.json").write_text(json.dumps({
-            "schema_version": 1, "profile": "mack", "platform": "macos",
-            "nodes": [node("app:git", target="homebrew-formula@git"),
-                      node("config:ssh.config", ["app:git"])],
+            "schema_version": 2, "profile": "mack", "platform": "macos",
+            "nodes": [node("package.git", kind="package", section="Applications"),
+                      node("ssh.config", ["package.git"])],
         }), encoding="utf-8")
         (self.root / "BUILD-MANIFEST.json").write_text(json.dumps({
             "version": "9.9.9", "source_revision": "abc", "source_tree_state": "clean",
@@ -394,15 +655,18 @@ class CliTests(unittest.TestCase):
         self.assertIn("--profile mack", err.getvalue())
 
     def test_audit_exit_codes_and_json_document(self):
-        adapter = FakeAdapter({"app:git": (MISSING, "not installed"),
-                               "config:ssh.config": (MISSING, "no fragment")},
+        adapter = FakeAdapter({"package.git": (MISSING, "not installed"),
+                               "ssh.config": (MISSING, "no fragment")},
                               unmanaged=["formula jq"])
         code, out, _ = self.run_cli("--audit", "--json", adapter=adapter)
         self.assertEqual(code, 4)
         document = json.loads(out)
         self.assertEqual(document["mode"], "audit")
         self.assertFalse(document["converged"])
-        self.assertEqual(document["root_causes"], ["app:git"])
+        self.assertEqual(document["root_causes"], ["package.git"])
+        self.assertEqual(document["schema_version"], 4)
+        self.assertEqual(document["nodes"][0]["kind"], "package")
+        self.assertNotIn("type", document["nodes"][0])
         self.assertEqual(document["unmanaged"], ["formula jq"])
         self.assertEqual(document["bundle"]["version"], "9.9.9")
         self.assertEqual([n["status"] for n in document["nodes"]], [MISSING, BLOCKED])
@@ -413,7 +677,7 @@ class CliTests(unittest.TestCase):
         self.assertIn("Result: CONVERGED", out)
 
     def test_text_report_sections(self):
-        adapter = FakeAdapter({"app:git": (MISSING, "not installed")}, unmanaged=None)
+        adapter = FakeAdapter({"package.git": (MISSING, "not installed")}, unmanaged=None)
         _, out, _ = self.run_cli("--audit", adapter=adapter)
         for expected in ("Applications", "Configurations", "Needs attention",
                          "Unmanaged on this machine", "inventory not available",
@@ -421,40 +685,41 @@ class CliTests(unittest.TestCase):
             self.assertIn(expected, out)
 
     def test_manual_items_only_converge_with_a_manual_review_section(self):
-        adapter = FakeAdapter({"app:git": (MANUAL, "installed; verify manually", True)}, unmanaged=[])
+        adapter = FakeAdapter({"package.git": (MANUAL, "installed; verify manually", True)}, unmanaged=[])
         code, out, _ = self.run_cli("--audit", adapter=adapter)
         self.assertEqual(code, 0)
         self.assertIn("Manual review (outside automation; check or install by hand)", out)
-        self.assertIn("  - app:git: installed; verify manually", out)
+        self.assertIn("  - package.git: installed; verify manually", out)
         self.assertIn("Result: CONVERGED, with 1 item for manual review above.", out)
         needs = out.split("Needs attention", 1)[1].split("\n\n", 1)[0]
         self.assertIn("(nothing)", needs)
         code, out, _ = self.run_cli("--audit", "--json", adapter=FakeAdapter(
-            {"app:git": (MANUAL, "installed; verify manually", True)}, unmanaged=[]))
+            {"package.git": (MANUAL, "installed; verify manually", True)}, unmanaged=[]))
         document = json.loads(out)
         self.assertEqual(code, 0)
         self.assertTrue(document["converged"])
-        self.assertEqual(document["schema_version"], 3)
+        self.assertEqual(document["schema_version"], 4)
         self.assertEqual(document["root_causes"], [])
         self.assertEqual(document["manual_review"],
-                         [{"id": "app:git", "detail": "installed; verify manually", "present": True}])
+                         [{"id": "package.git", "detail": "installed; verify manually", "present": True}])
 
     def test_warnings_section_and_converged_exit(self):
-        adapter = FakeAdapter({"app:git": (WARNING, "FileVault is On.")}, unmanaged=[])
+        adapter = FakeAdapter({"package.git": (WARNING, "FileVault is On.")}, unmanaged=[])
         code, out, _ = self.run_cli("--audit", adapter=adapter)
         self.assertEqual(code, 0)
         self.assertIn("Warnings (advisory; nothing is blocked)", out)
         self.assertIn("CONVERGED, with 1 warning above", out)
         code, out, _ = self.run_cli("--audit", "--json", adapter=adapter)
-        self.assertEqual(json.loads(out)["warnings"], [{"id": "app:git", "detail": "FileVault is On."}])
+        self.assertEqual(json.loads(out)["warnings"], [{"id": "package.git", "detail": "FileVault is On."}])
 
     def run_session_audit(self, typed, *args, tty=True, test_results=None):
         (self.root / "execution-plan.json").write_text(json.dumps({
-            "schema_version": 1, "profile": "mack", "platform": "macos",
-            "nodes": [node("app:git"), node("app:firefox"), node("check:session", interactive=True)],
+            "schema_version": 2, "profile": "mack", "platform": "macos",
+            "nodes": [node("package.git"), node("package.firefox"),
+                      node("onepassword.session", interactive=True, live_testable=True)],
         }), encoding="utf-8")
-        adapter = FakeAdapter({"check:session": (MISSING, "signed out"),
-                               "app:firefox": (MANUAL, "verify manually", True)},
+        adapter = FakeAdapter({"onepassword.session": (MISSING, "signed out"),
+                               "package.firefox": (MANUAL, "verify manually", True)},
                               unmanaged=[], test_results=test_results)
         stream = Terminal if tty else io.StringIO
         out, err = io.StringIO(), stream()
@@ -469,20 +734,20 @@ class CliTests(unittest.TestCase):
                 code, out, err, adapter = self.run_session_audit(typed)
                 self.assertEqual((code, adapter.tested), (0, []))
                 self.assertEqual(err.count("[t] test now"), prompts)
-                self.assertIn("check:session: signed out", err)
-                self.assertIn("Skipped (not tested in this run)\n  - check:session: "
+                self.assertIn("onepassword.session: signed out", err)
+                self.assertIn("Skipped (not tested in this run)\n  - onepassword.session: "
                               "not tested (skipped by operator); observed MISSING: signed out", out)
                 self.assertIn("Result: CONVERGED, with 1 skipped check and 1 item for manual review above. "
                               "Every other automated node is in place and verified.", out)
 
     def test_audit_prompt_test(self):
         code, out, _, adapter = self.run_session_audit("t\n")
-        self.assertEqual((code, adapter.tested), (0, ["check:session"]))
+        self.assertEqual((code, adapter.tested), (0, ["onepassword.session"]))
         self.assertNotIn("Skipped (", out)
         code, out, _, _ = self.run_session_audit(
-            "t\n", test_results={"check:session": Result(MISSING, "sign-in failed")})
+            "t\n", test_results={"onepassword.session": Result(MISSING, "sign-in failed")})
         self.assertEqual(code, 4)
-        self.assertIn("check:session [MISSING]: sign-in failed", out)
+        self.assertIn("onepassword.session [MISSING]: sign-in failed", out)
 
     def test_audit_never_prompts_without_a_terminal_or_when_non_interactive(self):
         for args, tty in ((("--non-interactive",), True), ((), False)):
@@ -496,7 +761,7 @@ class CliTests(unittest.TestCase):
         document = json.loads(out)
         self.assertEqual(code, 0)
         self.assertTrue(document["converged"])
-        self.assertEqual(document["skipped"], [{"id": "check:session", "observed": "MISSING: signed out",
+        self.assertEqual(document["skipped"], [{"id": "onepassword.session", "observed": "MISSING: signed out",
                                                 "detail": "not tested (skipped by operator)"}])
         self.assertIn("[t] test now", err)
 
@@ -505,17 +770,17 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("nothing was probed", out)
         code, out, _ = self.run_cli("--list", "--only", "ssh.config")
-        self.assertEqual(out.split(), ["app:git", "config:ssh.config"])
+        self.assertEqual(out.split(), ["package.git", "ssh.config"])
 
 
 class ProviderTests(unittest.TestCase):
     def test_verification_allowlist(self):
         self.assertEqual(providers.verification_argv(
-            {"status": "verified", "command": "git --version"})[0], ["git", "--version"])
+            {"command": "git --version"})[0], ["git", "--version"])
         self.assertIsNone(providers.verification_argv(
-            {"status": "verified", "command": "rm -rf /"})[0])
+            {"command": "rm -rf /"})[0])
         self.assertIsNone(providers.verification_argv(
-            {"status": "verified", "command": "brew upgrade"})[0])
+            {"command": "brew upgrade"})[0])
         self.assertIsNone(providers.verification_argv(None)[0])
 
     def test_homebrew_install_never_upgrades_and_checks_availability_first(self):
@@ -546,36 +811,37 @@ class ProviderTests(unittest.TestCase):
             capture=lambda argv, **_: (0, "git 2.47.1\n", "") if "list" in argv else (0, "", ""),
             which=lambda _: "brew",
         )
-        verified = {"status": "verified", "command": "git --version"}
+        verified = {"command": "git --version"}
         with patch.object(providers, "run_verification", return_value=(True, "git version 2.47.1")):
             self.assertEqual(providers.probe_application(
-                {"target": "homebrew-formula@git", "verification": verified}, [brew], "macos").status,
+                {"provider": "homebrew-formula", "package": "git", "verify": verified}, [brew], "macos").status,
                 CONVERGED)
         self.assertEqual(providers.probe_application(
-            {"target": "homebrew-cask@firefox", "verification": None}, [brew], "macos").status,
+            {"provider": "homebrew-cask", "package": "firefox"}, [brew], "macos").status,
             MANUAL)
         unchecked = providers.probe_application(
-            {"target": "homebrew-cask@firefox", "verification": None}, [brew], "macos")
+            {"provider": "homebrew-cask", "package": "firefox"}, [brew], "macos")
         self.assertTrue(unchecked.present)
         self.assertIn("verify manually", unchecked.detail)
         self.assertFalse(providers.probe_application(
-            {"target": "https://example.test"}, [brew], "macos").present)
+            {"provider": "manual", "url": "https://example.test"}, [brew], "macos").present)
         self.assertEqual(providers.probe_application(
-            {"target": "https://example.test"}, [brew], "macos").status, MANUAL)
+            {"provider": "manual", "url": "https://example.test"}, [brew], "macos").status, MANUAL)
         self.assertEqual(providers.probe_application(
-            {"target": None}, [brew], "macos").status, UNSUPPORTED)
+            {}, [brew], "macos").status, UNSUPPORTED)
         self.assertEqual(providers.probe_application(
-            {"target": "winget@X"}, [brew], "macos").status, UNSUPPORTED)
+            {"provider": "winget", "package": "X"}, [brew], "macos").status, UNSUPPORTED)
         missing = providers.HomebrewProvider(capture=lambda argv, **_: (1, "", ""), which=lambda _: "brew")
         self.assertEqual(providers.probe_application(
-            {"target": "homebrew-formula@uv"}, [missing], "macos").status, MISSING)
+            {"provider": "homebrew-formula", "package": "uv"}, [missing], "macos").status, MISSING)
 
     def test_program_file_decides_between_found_lost_and_unchecked(self):
         brew = providers.HomebrewProvider(capture=lambda argv, **_: (0, "app 1.0\n", ""), which=lambda _: "brew")
         absent = providers.HomebrewProvider(capture=lambda argv, **_: (1, "", ""), which=lambda _: "brew")
-        files = {"status": "verified", "files": ["/Applications/A.app"]}
+        files = {"files": ["/Applications/A.app"]}
         both = {**files, "command": "a --version"}
-        package, manual = "homebrew-cask@app", "https://example.test"
+        package = {"provider": "homebrew-cask", "package": "app"}
+        manual = {"provider": "manual", "url": "https://example.test"}
         for target, record, found, command, provider, status, text in (
             (package, files, "/Applications/A.app", 0, brew, CONVERGED, "found /Applications/A.app"),
             (package, both, "/Applications/A.app", 0, brew, CONVERGED, ""),
@@ -590,15 +856,15 @@ class ProviderTests(unittest.TestCase):
             with self.subTest(target=target, record=record, found=found, command=command), \
                     patch.object(providers, "find_program_file", return_value=found):
                 result = providers.probe_application(
-                    {"target": target, "verification": record}, [provider], "macos",
+                    {**target, "verify": record}, [provider], "macos",
                     capture=lambda argv, **_: (command, "1.0", "broken"))
                 self.assertEqual(result.status, status, result.detail)
                 self.assertIn(text, result.detail)
 
     def test_apply_does_not_reinstall_an_app_that_lost_its_files(self):
-        node = {"id": "app:a", "type": "application", "name": "a", "depends_on": []}
-        adapter = FakeAdapter({"app:a": (FAILED, "installed 1.0, but no program file at: x")})
-        report = engine.apply([node], adapter)[0]
+        item = node("package.a", kind="package", reapply_on_failed=False)
+        adapter = FakeAdapter({"package.a": (FAILED, "installed 1.0, but no program file at: x")})
+        report = engine.apply([item], adapter)[0]
         self.assertEqual((report.status, adapter.applied), (FAILED, []))
 
     @unittest.skipUnless(os.name == "nt", "uses Windows paths")
@@ -659,10 +925,10 @@ class MacOSAdapterTests(unittest.TestCase):
             self.adapter = cli.load_adapter(ROOT, "macos")
 
     def test_consumer_argv_for_snippet_groups_and_regular_kinds(self):
-        group = {"kind": "zsh-profile-snippet", "name": "zsh-profile-snippets",
+        group = {"kind": "zsh-profile-loader", "name": "shell.zsh-loader",
                  "members": [{"id": "zsh.example", "source": "config/unix/zsh/profile/example.zsh", "order": 10}]}
         argv = self.adapter._consumer_argv("verify", group)
-        self.assertEqual(argv[2:], ["verify", "zsh-profile-snippet", "zsh.example",
+        self.assertEqual(argv[2:], ["verify", "zsh-profile-loader", "zsh.example",
                                     "config/unix/zsh/profile/example.zsh", "10"])
         regular = {"kind": "ssh-config", "name": "ssh.config", "args": ["config/ssh/extended.conf"]}
         self.assertEqual(self.adapter._consumer_argv("apply", regular)[2:],
@@ -699,20 +965,65 @@ class MacOSAdapterTests(unittest.TestCase):
             calls = []
             with self.subTest(output=output), \
                     patch("runner.process.capture", side_effect=lambda argv, **_: calls.append(argv) or output):
-                result = self.adapter.probe_readiness({"check": "filevault-unattended-boot"})
+                result = self.adapter.probe_readiness({"kind": "filevault-unattended-boot"})
             self.assertEqual(result.status, expected)
             self.assertEqual(calls, [["/usr/bin/fdesetup", "status"]])
         with patch("runner.process.capture", return_value=(0, "FileVault is On.\n", "")):
             self.assertIn("fdesetup authrestart",
-                          self.adapter.probe_readiness({"check": "filevault-unattended-boot"}).detail)
+                          self.adapter.probe_readiness({"kind": "filevault-unattended-boot"}).detail)
 
     def test_onepassword_session_probe_reads_no_items(self):
         calls = []
         with patch("shutil.which", return_value="/usr/local/bin/op"), \
                 patch("runner.process.capture", side_effect=lambda argv, **_: calls.append(argv) or (1, "", "")):
-            result = self.adapter.probe_readiness({"check": "onepassword-session"})
+            result = self.adapter.probe_readiness({"kind": "onepassword-session"})
         self.assertEqual(result.status, MISSING)
         self.assertEqual(calls, [["/usr/local/bin/op", "whoami"]])
+
+    def test_os_app_bundle_probe_and_no_apply(self):
+        with tempfile.TemporaryDirectory() as folder:
+            app = Path(folder) / "Terminal.app"
+            item = {"kind": "os-app", "launch": f"app@{app}"}
+            self.assertEqual(self.adapter.probe(item).status, FAILED)
+            (app / "Contents").mkdir(parents=True)
+            self.assertEqual(self.adapter.probe(item).status, FAILED, "an empty .app is not present")
+            (app / "Contents/Info.plist").write_text("plist")
+            self.assertEqual(self.adapter.probe(item).status, CONVERGED)
+            self.assertIsNone(self.adapter.apply(item))
+
+    def test_snippet_is_independent_of_loader(self):
+        item = {"kind": "zsh-profile-snippet", "name": "zsh.example",
+                "args": ["config/example.zsh", "10"]}
+        self.assertEqual(self.adapter._consumer_argv("replace", item)[2:],
+                         ["replace", "zsh-profile-snippet", "zsh.example", "config/example.zsh", "10"])
+        with patch.object(process, "consumer_replace", return_value=Result(CONVERGED, "backup: saved")) as apply:
+            self.assertEqual(self.adapter.replace(item).status, CONVERGED)
+            self.assertEqual(apply.call_args.args[0][2], "replace")
+
+
+class LinuxAdapterTests(unittest.TestCase):
+    def setUp(self):
+        with patch("shutil.which", return_value="tool"):
+            self.adapter = cli.load_adapter(ROOT, "linux")
+
+    def test_apt_and_homebrew_providers_are_available(self):
+        names = {name for provider in self.adapter.providers for name in provider.names}
+        self.assertEqual(names, {"apt", "homebrew-formula", "homebrew-cask"})
+        with patch.object(providers, "probe_application", return_value=Result(CONVERGED)) as probe:
+            item = node("package.git", kind="package", provider="homebrew-formula", package="git")
+            self.assertEqual(self.adapter.probe(item).status, CONVERGED)
+            probe.assert_called_once_with(item, self.adapter.providers, "linux")
+
+    def test_snippet_loader_and_replacement_contract(self):
+        snippet = node("bash.example", kind="bash-profile-snippet", args=["config/example.sh", "10"])
+        self.assertEqual(self.adapter._argv("replace", snippet)[2:],
+                         ["replace", "bash-profile-snippet", "bash.example", "config/example.sh", "10"])
+        loader = node("shell.bash-loader", kind="bash-profile-loader",
+                      members=[{"id": "bash.example", "source": "config/example.sh", "order": 10}])
+        self.assertEqual(self.adapter._argv("verify", loader)[2:],
+                         ["verify", "bash-profile-loader", "bash.example", "config/example.sh", "10"])
+        loader["members"] = []
+        self.assertEqual(self.adapter._argv("apply", loader)[2:], ["apply", "bash-profile-loader"])
 
 
 TOKEN = "Zq8TOKENvalue_-123"
@@ -781,7 +1092,7 @@ class OnePasswordOverSshTests(unittest.TestCase):
         self.assertEqual(detect({"SSH_CONNECTION": "x", "MCFG_OP_SIGNIN": "app"}), "app")
         self.assertEqual(detect({"MCFG_OP_SIGNIN": "Manual"}), "manual")
         self.adapter.op_mode = detect({"MCFG_OP_SIGNIN": "password"})
-        result = self.run_patched(self.adapter.probe_readiness, {"check": "onepassword-session"})
+        result = self.run_patched(self.adapter.probe_readiness, {"kind": "onepassword-session"})
         self.assertEqual(result.status, FAILED)
         self.assertIn("MCFG_OP_SIGNIN", result.detail)
 
@@ -792,8 +1103,8 @@ class OnePasswordOverSshTests(unittest.TestCase):
                 patch("runner.process.capture", side_effect=lambda argv, **kw: calls.append((argv, kw)) or (1, "", "")), \
                 patch("runner.process.interactive", side_effect=AssertionError("stdout left on the TTY")), \
                 patch("runner.process.interactive_capture_stdout", return_value=(0, "")) as signin:
-            probe = self.adapter.probe_readiness({"check": "onepassword-session"})
-            applied = self.adapter.apply_readiness({"check": "onepassword-session"})
+            probe = self.adapter.probe_readiness({"kind": "onepassword-session"})
+            applied = self.adapter.apply_readiness({"kind": "onepassword-session"})
         self.assertEqual(probe.status, MISSING)
         self.assertIn("Integrate with 1Password CLI", probe.detail)
         self.assertEqual(calls, [(["/usr/local/bin/op", "whoami"], {"env": {}, "timeout": 30})])
@@ -803,22 +1114,22 @@ class OnePasswordOverSshTests(unittest.TestCase):
         # A password session printed in app mode (no desktop integration) is kept too.
         with patch("shutil.which", return_value="/usr/local/bin/op"), \
                 patch("runner.process.interactive_capture_stdout", return_value=(0, SESSION_LINE)):
-            self.assertEqual(self.adapter.apply_readiness({"check": "onepassword-session"}).status, CONVERGED)
+            self.assertEqual(self.adapter.apply_readiness({"kind": "onepassword-session"}).status, CONVERGED)
         self.assertEqual(self.adapter._op_env, {"OP_SESSION_abc123": TOKEN})
         with patch("shutil.which", return_value="/usr/local/bin/op"), \
                 patch("runner.process.interactive_capture_stdout", return_value=(1, "")):
-            self.assertEqual(self.adapter.apply_readiness({"check": "onepassword-session"}).detail,
+            self.assertEqual(self.adapter.apply_readiness({"kind": "onepassword-session"}).detail,
                              "1Password sign-in was not completed")
 
     def test_manual_probe_without_account_points_to_account_add(self):
         self.op.accounts = "[]"
-        result = self.run_patched(self.adapter.probe_readiness, {"check": "onepassword-session"})
+        result = self.run_patched(self.adapter.probe_readiness, {"kind": "onepassword-session"})
         self.assertEqual(result.status, MISSING)
         self.assertIn("op account add", result.detail)
         self.assertEqual(self.op.commands(), [["account", "list", "--format", "json"]])
 
     def test_manual_probe_signed_out_mentions_password_and_disables_biometrics(self):
-        result = self.run_patched(self.adapter.probe_readiness, {"check": "onepassword-session"})
+        result = self.run_patched(self.adapter.probe_readiness, {"kind": "onepassword-session"})
         self.assertEqual(result.status, MISSING)
         self.assertIn("password", result.detail)
         self.assertEqual(self.op.commands(), [["account", "list", "--format", "json"], ["whoami"]])
@@ -826,20 +1137,20 @@ class OnePasswordOverSshTests(unittest.TestCase):
             self.assertEqual(env.get("OP_BIOMETRIC_UNLOCK_ENABLED"), "false")
 
     def test_manual_apply_keeps_token_in_memory_and_reprobe_uses_it(self):
-        result = self.run_patched(self.adapter.apply_readiness, {"check": "onepassword-session"})
+        result = self.run_patched(self.adapter.apply_readiness, {"kind": "onepassword-session"})
         self.assertEqual(result.status, CONVERGED)
         self.assertNotIn(TOKEN, result.detail)
         signin_argv, signin_env = self.op.calls[-1]
         self.assertEqual(signin_argv, ["/opt/homebrew/bin/op", "signin"])
         self.assertNotIn("OP_SESSION_abc123", signin_env)
-        reprobe = self.run_patched(self.adapter.probe_readiness, {"check": "onepassword-session"})
+        reprobe = self.run_patched(self.adapter.probe_readiness, {"kind": "onepassword-session"})
         self.assertEqual(reprobe.status, CONVERGED)
         self.assertEqual(self.op.calls[-1][1].get("OP_SESSION_abc123"), TOKEN)
 
     def test_manual_apply_accepts_eval_comment_lines(self):
         self.op.signin_output = ("# This command is meant to be used with your shell's eval function.\n"
                                  + SESSION_LINE + "\n# Run 'eval $(op signin)' to sign in.\n")
-        result = self.run_patched(self.adapter.apply_readiness, {"check": "onepassword-session"})
+        result = self.run_patched(self.adapter.apply_readiness, {"kind": "onepassword-session"})
         self.assertEqual(result.status, CONVERGED)
         self.assertEqual(self.adapter._op_env, {"OP_SESSION_abc123": TOKEN})
 
@@ -850,14 +1161,14 @@ class OnePasswordOverSshTests(unittest.TestCase):
                              ("garbage-secret-ish\n", 0)):
             with self.subTest(output=output, code=code):
                 self.op = FakeOp(signin_output=output, signin_code=code)
-                result = self.run_patched(self.adapter.apply_readiness, {"check": "onepassword-session"})
+                result = self.run_patched(self.adapter.apply_readiness, {"kind": "onepassword-session"})
                 self.assertEqual(result.status, MISSING)
                 self.assertEqual(result.detail, "1Password sign-in did not return a session")
                 self.assertEqual(self.adapter._op_env, {})
 
     def test_manual_apply_never_adds_an_account(self):
         self.op.accounts = "[]"
-        result = self.run_patched(self.adapter.apply_readiness, {"check": "onepassword-session"})
+        result = self.run_patched(self.adapter.apply_readiness, {"kind": "onepassword-session"})
         self.assertEqual(result.status, MISSING)
         self.assertIn("op account add", result.detail)
         self.assertNotIn(["signin"], self.op.commands())
@@ -865,13 +1176,11 @@ class OnePasswordOverSshTests(unittest.TestCase):
 
     def test_full_apply_scopes_token_and_keeps_it_out_of_argv_and_reports(self):
         nodes = [
-            node("check:onepassword.session", check="onepassword-session", interactive=True),
-            node("config:ssh.authorized-keys", ["check:onepassword.session"], kind="ssh-authorized-keys",
+            node("onepassword.session", kind="onepassword-session", interactive=True, live_testable=True),
+            node("ssh.authorized-keys", ["onepassword.session"], kind="ssh-authorized-keys",
                  args=["MachineConfigs", "ssh_keys", "public_keys"]),
-            node("config:power.always-on", kind="power-settings", args=["sleep=0"]),
+            node("power.always-on", kind="power-settings", args=["sleep=0"]),
         ]
-        for item in nodes:
-            item["type"] = {"check": "readiness", "config": "configuration"}[item["id"].split(":")[0]]
         consumer_calls = []
         applied = set()
 
@@ -906,11 +1215,12 @@ class OnePasswordOverSshTests(unittest.TestCase):
         self.assertEqual(signout_argv[1:], ["signout"])
         self.assertEqual(signout_env.get("OP_SESSION_abc123"), TOKEN)
         self.assertEqual(self.adapter._op_env, {})
-        self.assertEqual(self.adapter._consumer_env({"kind": "ssh-authorized-keys"}),
+        self.assertIsNone(self.adapter._consumer_env({"kind": "ssh-authorized-keys"}))
+        self.assertEqual(self.adapter._consumer_env({"kind": "unknown", "depends_on": ["onepassword.session"]}),
                          {"OP_BIOMETRIC_UNLOCK_ENABLED": "false"})
 
     def test_audit_test_signs_in_then_out_without_leaking_the_token(self):
-        session = node("check:onepassword.session", check="onepassword-session", interactive=True)
+        session = node("onepassword.session", kind="onepassword-session", interactive=True, live_testable=True)
         which, capture, signin, interactive = self.patched()
         with which, capture, signin, interactive, patch("sys.stderr", new_callable=io.StringIO):
             reports = engine.audit([session], self.adapter, ask=lambda *_: True)
@@ -930,7 +1240,7 @@ class OnePasswordOverSshTests(unittest.TestCase):
 
     def test_audit_test_without_an_account_says_how_to_add_one(self):
         self.op.accounts = "[]"
-        session = node("check:onepassword.session", check="onepassword-session", interactive=True)
+        session = node("onepassword.session", kind="onepassword-session", interactive=True, live_testable=True)
         reports = self.run_patched(lambda: engine.audit([session], self.adapter, ask=lambda *_: True))
         self.assertEqual(reports[0].status, MISSING)
         self.assertIn("op account add", reports[0].detail)
@@ -940,13 +1250,12 @@ class OnePasswordOverSshTests(unittest.TestCase):
         self.run_patched(self.adapter.finish)
         self.assertEqual(self.op.calls, [])
 
-    def test_op_kinds_match_builder_secret_backed_kinds(self):
-        sys.path.insert(0, str(ROOT / "distpy"))
-        try:
-            import build
-        except ImportError as error:  # the builder needs its venv (rich)
-            self.skipTest(f"builder not importable: {error}")
-        self.assertEqual(self.module.OP_KINDS, build.SECRET_BACKED_KINDS)
+    def test_session_scope_is_a_direct_edge_not_a_kind_allowlist(self):
+        self.adapter._op_env = {"OP_SESSION_abc123": TOKEN}
+        self.assertIsNone(self.adapter._consumer_env({"kind": "ssh-authorized-keys"}))
+        self.assertIsNone(self.adapter._consumer_env({"kind": "other", "depends_on": ["ssh.authorized-keys"]}))
+        self.assertEqual(self.adapter._consumer_env({"kind": "other", "depends_on": ["onepassword.session"]})
+                         ["OP_SESSION_abc123"], TOKEN)
 
 
 class FinishHookTests(unittest.TestCase):
@@ -960,7 +1269,7 @@ class FinishHookTests(unittest.TestCase):
         cli_tests = CliTests()
         cli_tests.setUp()
         try:
-            states = {"app:git": (CONVERGED, ""), "config:ssh.config": (CONVERGED, "")}
+            states = {"package.git": (CONVERGED, ""), "ssh.config": (CONVERGED, "")}
             cli_tests.run_cli("--audit", adapter=Finishing(states))
             cli_tests.run_cli("--apply", "--non-interactive", adapter=Finishing(states))
             self.assertEqual(Finishing.finished, 2)
@@ -1030,10 +1339,11 @@ class ProfileSnippetConsumerTests(unittest.TestCase):
             return "/" + text[0].lower() + text[2:].replace("\\", "/")
         return text
 
-    def consumer(self, mode):
+    def consumer(self, mode, loader=False):
         script = self._posix(ROOT / "platforms" / "shared" / "consumers" / "profile-snippets.sh")
         completed = subprocess.run(
-            [_bash(), script, mode, "bash-profile-snippet", "bash.example", self._posix(self.source), "10"],
+            [_bash(), script, mode, "bash-profile-loader" if loader else "bash-profile-snippet",
+             "bash.example", self._posix(self.source), "10"],
             env=self.env, capture_output=True, text=True, check=False,
         )
         return completed.returncode, completed.stdout + completed.stderr
@@ -1057,11 +1367,44 @@ class ProfileSnippetConsumerTests(unittest.TestCase):
         self.assertEqual(installed.read_text(encoding="utf-8"), "edited by hand\n")
 
     def test_modified_profile_hook_is_drift(self):
-        self.assertEqual(self.consumer("apply")[0], 0)
+        self.assertEqual(self.consumer("apply", loader=True)[0], 0)
         bashrc = self.home / ".bashrc"
         bashrc.write_text(bashrc.read_text(encoding="utf-8").replace("loader.sh", "other.sh"),
                           encoding="utf-8", newline="\n")
+        self.assertEqual(self.consumer("verify", loader=True)[0], 5)
+        self.assertEqual(self.consumer("replace", loader=True)[0], 5)
+
+    def test_unrecorded_equal_file_is_adopted_but_unknown_edits_are_drift(self):
+        self.assertEqual(self.consumer("apply")[0], 0)
+        installed = self.home / ".config/machineconfigs/bash/snippets/bash.example.snippet"
+        record = Path(str(installed) + ".sha256")
+        self.assertTrue(record.is_file())
+        record.unlink()
+        self.assertEqual(self.consumer("verify")[0], 0)
+        self.assertFalse(record.exists(), "verify must be read-only")
+        self.assertEqual(self.consumer("apply")[0], 0)
+        self.assertTrue(record.is_file())
+        record.unlink()
+        installed.write_text("unknown origin\n")
         self.assertEqual(self.consumer("verify")[0], 5)
+        self.assertEqual(self.consumer("apply")[0], 5)
+
+    def test_outdated_source_updates_but_edited_file_requires_replace(self):
+        self.assertEqual(self.consumer("apply")[0], 0)
+        installed = self.home / ".config/machineconfigs/bash/snippets/bash.example.snippet"
+        original = installed.read_text()
+        self.source.write_text("updated() { :; }\n", encoding="utf-8", newline="\n")
+        self.assertEqual(self.consumer("verify")[0], 4)
+        self.assertEqual(self.consumer("apply")[0], 0)
+        self.assertEqual(installed.read_text(), self.source.read_text())
+        backups = list((installed.parent / "backup").glob("*"))
+        self.assertTrue(any(path.read_text() == original for path in backups if path.is_file()))
+        installed.write_text("local edits\n")
+        self.assertEqual(self.consumer("verify")[0], 5)
+        code, output = self.consumer("replace")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(installed.read_text(), self.source.read_text())
+        self.assertIn("backup", output.lower())
 
 
 @unittest.skipUnless(os.name == "nt" and shutil.which("powershell.exe"), "Windows PowerShell only")
@@ -1087,7 +1430,8 @@ class PowerShellSnippetConsumerTests(unittest.TestCase):
         dispatch = ROOT / "platforms" / "windows" / "consumers" / "dispatch.ps1"
         command = (
             f"$global:PROFILE = [pscustomobject]@{{ CurrentUserAllHosts = '{self.profile}' }}; "
-            f"& '{dispatch}' -Mode {mode} -Kind powershell-profile-snippet -SnippetsBase64 '{payload}'; "
+            f"& '{dispatch}' -Mode {mode} -Kind powershell-profile-snippet "
+            f"-ConfigId powershell.example -Source '{self.source}' -Order 10; "
             "exit $LASTEXITCODE"
         )
         completed = subprocess.run(

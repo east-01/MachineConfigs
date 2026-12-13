@@ -6,7 +6,7 @@ Source export: `inventory/imports/apps.json` (WinGet schema 2.0; created 2026-12
 
 | Disposition | Treatment |
 |---|---|
-| Managed application | User-facing app candidate; logical ID in catalog; not automatically selected for Mack |
+| Managed package | User-facing app candidate; `package.<logical-id>` in configuration catalog; not automatically selected for Mack |
 | Managed capability | WSL / Ubuntu is a Windows capability, not a cross-platform app |
 | Hardware-specific requirement | Drivers, peripheral services and GPU utilities are host/hardware-specific |
 | Dependency managed by another application | Runtime/framework packages remain dependent records, not standalone requests |
@@ -17,7 +17,7 @@ Source export: `inventory/imports/apps.json` (WinGet schema 2.0; created 2026-12
 
 ## Export-level normalization
 
-The JSON lists 84 WinGet IDs and one Microsoft Store ID. `inventory/imports/reconciliation.json` has an explicit row for every entry (85 total): 44 managed-application candidates, 4 managed capabilities, 10 hardware-specific requirements, 21 dependencies, and 6 pending administrator review. Candidate user apps are normalized in `catalog/applications.yaml`; no row implies Mack selection. Some early classifications use package-ID patterns and require human review before any installation.
+The source inventory documentation lists 84 WinGet IDs and one Microsoft Store ID, with these historical dispositions: 44 managed-application candidates, 4 managed capabilities, 10 hardware-specific requirements, 21 dependencies, and 6 pending administrator review. The referenced `inventory/imports/` artifacts are not present in this checkout; their per-item rows and counts cannot be revalidated here. Candidate user apps now use `package.<logical-id>` IDs in `catalog/configs/packages-*.yaml`, not the old application catalog. For example `git` → `package.git`, `onepassword-cli` → `package.onepassword-cli`, `wireguard` → `package.wireguard`. Existing reconciliation dispositions remain evidence, not desired state, and no row implies machine selection. Retain capability, hardware, dependency, duplicate, manual and review dispositions rather than converting every imported item to a requested package.
 
 ## Warning reconciliation
 

@@ -1,11 +1,30 @@
-# Application catalog
+# Package catalog
 
-Every `*.yaml` file directly under `catalog/apps/` contributes to the application catalog. Each file has an `applications` mapping keyed by logical IDs. Each platform target is a scalar: `<provider>@<exact-package-id>`, an `https://` manual-install page, or `null` for unsupported. Split package targets at the first `@` only; package identifiers may themselves contain `@`. Package mappings are added only when checked against provider or vendor data; absence of a mapping is not evidence that an app is unavailable. Duplicate IDs across files are an error.
+Applications installed by package managers are configurations of kind
+`package`, with stable `package.*` IDs. They live in
+`catalog/configs/packages-*.yaml` alongside other configurations.
+Profiles never contain provider-specific package IDs.
 
-Both catalogs include an explicit `windows`, `macos`, and `linux` value for every application. In the application catalog, `null` means unsupported; an HTTPS value is the official manual-install route. A `<provider>@<package-id>` value selects a package manager; Windows package IDs and audit details are in [`docs/specs/windows-package-mappings.md`](specs/windows-package-mappings.md). In the verification catalog, `null` means no good command-line check was identified. Other verification entries use `status` (`verified`, `manual`, `pending-verification`, or `unsupported`), and optionally a read-only `command`, authoritative HTTPS `evidence` URL, and explanatory `note`. A `verified` entry includes a command and evidence source. An absent platform mapping with `pending-verification` is unresolved, not unsupported.
+Each OS block states `kind: package`, `provider` and `package`; a manual
+install instead uses `provider: manual` and an HTTPS `url`.
+Optional `verify:` contains read-only command/files plus evidence/note.
+Optional `launch:` supplies a Dock/taskbar/Start target.
+See [Catalog format](specs/catalog-format.md).
 
-The `essentials-win` application group selects Chocolatey, which winget installs. Applications with a `chocolatey@` target require it automatically and wait until it is installed and verified.
+An absent OS block means no install route is known. Selecting it fails the
+build and suggests `configuration_excludes`. This does not assert universal
+unavailability. Mappings still need authoritative provider/vendor evidence.
+An installed package without an automated check remains MANUAL for review.
 
-Linux package targets use `apt@<package-name>` only for packages checked in the Ubuntu 26.04 LTS (Resolute) archive; the evidence and caveats are recorded in [`docs/specs/ubuntu-apt-mappings.md`](specs/ubuntu-apt-mappings.md). This does not imply support for other Debian-family distributions, and an Ubuntu package being available in Universe or Multiverse may depend on those archive components being enabled.
+Groups in `catalog/groups/*.yaml` can mix packages and other configurations.
+Profiles select `configuration_groups`, add `configuration_includes` and
+remove `configuration_excludes`; exclusions win. Every prerequisite is
+explicit in the OS block's `requires` list. Chocolatey packages require
+`package.chocolatey`, which is installed through winget.
 
-`catalog/application-groups.yaml` proposes reusable memberships. Profiles select groups with `application_groups`, add individual logical IDs with `application_includes`, and remove selections with `application_excludes`; exclusions win over both groups and includes. Windows inventory membership does not imply Mack selection.
+Linux `provider: apt` mappings were checked against Ubuntu 26.04 LTS
+(Resolute); [Ubuntu mapping caveats](specs/ubuntu-apt-mappings.md) still apply,
+including archive-component availability and probe-only APT support.
+[Windows mappings](specs/windows-package-mappings.md) document exact IDs
+and source checks. Migration does not revalidate upstream availability.
+Imported inventory is evidence, not automatic selection for any machine.

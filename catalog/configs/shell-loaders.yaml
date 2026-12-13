@@ -1,0 +1,13 @@
+configurations:
+  shell.bash-loader:
+    linux:
+      kind: bash-profile-loader
+    macos:
+      kind: bash-profile-loader
+  shell.powershell-loader:
+    windows:
+      kind: powershell-profile-loader
+      requires: [powershell.execution-policy]
+  shell.zsh-loader:
+    macos:
+      kind: zsh-profile-loader

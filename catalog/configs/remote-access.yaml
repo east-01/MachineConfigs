@@ -1,5 +1,12 @@
 schema_version: 1
 configurations:
+  # Advisory: with FileVault on, an unplanned reboot waits at the pre-boot
+  # unlock screen, so remote login is unavailable until someone unlocks the
+  # disk locally. Reported as a WARNING; never blocks and never changes FileVault.
+  filevault.unattended-boot:
+    macos:
+      kind: filevault-unattended-boot
+      advisory: true
   # Keep the machine reachable without a local visit: never sleep, wake for
   # network access, and restart after a power failure. Values are per OS
   # because each OS's power manager names settings differently.
@@ -19,30 +26,6 @@ configurations:
         hibernate: 0
     linux:
       kind: power-settings
-  # Turn on the OS's SSH server for the user running the configurator.
-  # Deliberately has no prerequisites: password SSH must keep working even if
-  # 1Password-backed authorized_keys are blocked, so the machine stays
-  # reachable remotely. Firewalls are reported, never changed.
-  # The Linux entry records the intent and reports UNSUPPORTED until its
-  # consumer is written.
-  ssh.remote-login:
-    macos:
-      kind: remote-login
-      requires:
-        readiness_checks:
-          - filevault.unattended-boot
-    windows:
-      kind: remote-login
-    linux:
-      kind: remote-login
-  # Advisory: with FileVault on, an unplanned reboot waits at the pre-boot
-  # unlock screen, so remote login is unavailable until someone unlocks the
-  # disk locally. Reported as a WARNING; never blocks and never changes FileVault.
-  filevault.unattended-boot:
-    macos:
-      kind: readiness-check
-      check: filevault-unattended-boot
-      advisory: true
   # Let the HomelabMCP devices server shut this machine down over SSH, and
   # nothing else: a standard account whose only allowed command is shutdown,
   # key-only from the cluster's addresses. Only the public key is read here;
@@ -58,10 +41,18 @@ configurations:
         vault: MachineConfigs
         item: remote_shutdown
         field: public_key
-      requires:
-        applications:
-          - onepassword-cli
-        configurations:
-          - ssh.remote-login
-        readiness_checks:
-          - onepassword.session
+      requires: [onepassword.session, ssh.remote-login]
+  # Turn on the OS's SSH server for the user running the configurator.
+  # Deliberately does not require authorized_keys: password SSH must keep
+  # working even if 1Password-backed authorized_keys are blocked, so the
+  # machine stays reachable remotely. Firewalls are reported, never changed.
+  # The Linux entry records the intent and reports UNSUPPORTED until its
+  # consumer is written.
+  ssh.remote-login:
+    macos:
+      kind: remote-login
+      requires: [filevault.unattended-boot]
+    windows:
+      kind: remote-login
+    linux:
+      kind: remote-login

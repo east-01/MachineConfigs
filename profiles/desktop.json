@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "desktop",
   "test_profile_for": [
     "powershell.terminal-tab-identity-table",
@@ -12,9 +12,6 @@
     "operating_system": "windows",
     "enrollment_binding": null
   },
-  "application_groups": [],
-  "application_includes": [],
-  "application_excludes": [],
   "configuration_groups": [],
   "configuration_includes": [
     "powershell.terminal-tab-identity-table",

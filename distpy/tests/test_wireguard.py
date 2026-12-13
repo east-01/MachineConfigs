@@ -26,8 +26,6 @@ from build import (  # noqa: E402
     apply_configuration_layers,
     build_execution_plan,
     consumer_args,
-    load_application_catalog,
-    load_verification_catalog,
     resolve_machine_selections_with_sources,
 )
 
@@ -51,12 +49,10 @@ def posix(path) -> str:
 
 
 def plan_for(profile: dict, platform: str) -> dict:
-    app_ids, config_ids, configs, app_sources, config_sources = (
+    config_ids, configs, config_sources = (
         resolve_machine_selections_with_sources(profile)
     )
-    apps, _ = load_application_catalog()
-    return build_execution_plan(profile["id"], platform, app_ids, config_ids, configs, apps,
-                                load_verification_catalog(), app_sources, config_sources)
+    return build_execution_plan(profile["id"], platform, config_ids, configs, config_sources)
 
 
 def mack_profile() -> dict:
@@ -131,11 +127,11 @@ class PlanTests(unittest.TestCase):
         plan = plan_for(mack_profile(), "macos")
         order = [node["id"] for node in plan["nodes"]]
         by_id = {node["id"]: node for node in plan["nodes"]}
-        tunnel, switch = by_id["config:wireguard.talos-tunnel"], by_id["config:wireguard.endpoint-switch"]
+        tunnel, switch = by_id["wireguard.talos-tunnel"], by_id["wireguard.endpoint-switch"]
         self.assertLess(order.index(tunnel["id"]), order.index(switch["id"]))
-        self.assertLess(order.index(tunnel["id"]), order.index("check:wireguard.smb-path"))
+        self.assertLess(order.index(tunnel["id"]), order.index("wireguard.smb-path"))
         # The non-root SMB path check reads the switch daemon's snapshot.
-        self.assertLess(order.index(switch["id"]), order.index("check:wireguard.smb-path"))
+        self.assertLess(order.index(switch["id"]), order.index("wireguard.smb-path"))
         self.assertIn(tunnel["id"], switch["depends_on"])
         self.assertEqual(tunnel["args"][:5],
                          ["TalosVPN", "vpn.wg.emullen.net", "51821", "10.8.0.0/24,10.13.0.0/24", "25"])
@@ -143,51 +139,50 @@ class PlanTests(unittest.TestCase):
                                           "149.28.74.138", "10.8.0.10", "20", "12"])
         self.assertTrue(switch["interactive"])
         self.assertEqual(switch["elevation"], "sudo-per-operation")
-        self.assertEqual(by_id["check:wireguard.smb-path"]["args"][0], "TalosVPN")
-        self.assertEqual(by_id["config:smb.storage"]["args"][-1], "TalosVPN")
+        self.assertEqual(by_id["wireguard.smb-path"]["args"][0], "TalosVPN")
+        self.assertEqual(by_id["smb.storage"]["args"][-1], "TalosVPN")
         self.assertIn("wireguard", switch["selected_via"])
 
     def test_profile_allowed_ips_reach_the_tunnel_arguments(self):
         profile = mack_profile()
         profile["configuration_settings"]["wireguard.talos-tunnel"] = {"allowed_ips": ["10.13.0.0/24"]}
         by_id = {node["id"]: node for node in plan_for(profile, "macos")["nodes"]}
-        self.assertEqual(by_id["config:wireguard.talos-tunnel"]["args"][3], "10.13.0.0/24")
+        self.assertEqual(by_id["wireguard.talos-tunnel"]["args"][3], "10.13.0.0/24")
 
     def test_windows_plan_enrolls_the_tunnel_before_switching(self):
         profile = {"id": "win", "identity": {"operating_system": "windows"},
                    "configuration_groups": ["wireguard"]}
         by_id = {node["id"]: node for node in plan_for(profile, "windows")["nodes"]}
-        switch = by_id["config:wireguard.endpoint-switch"]
+        switch = by_id["wireguard.endpoint-switch"]
         self.assertTrue(switch["supported"])
         self.assertEqual(switch["elevation"], "uac-per-operation")
-        self.assertEqual(switch["depends_on"], ["app:wireguard", "config:wireguard.talos-tunnel"])
-        tunnel = by_id["config:wireguard.talos-tunnel"]
+        self.assertEqual(switch["depends_on"], ["package.wireguard", "wireguard.talos-tunnel"])
+        tunnel = by_id["wireguard.talos-tunnel"]
         self.assertTrue(tunnel["supported"] and tunnel["interactive"])
         self.assertEqual(tunnel["args"][0], "TalosVPN")
 
     def test_linux_reports_both_kinds_unsupported(self):
         profile = {"id": "lin", "identity": {"operating_system": "linux"},
                    "configuration_groups": ["wireguard"]}
-        nodes = [node for node in plan_for(profile, "linux")["nodes"] if node["type"] == "configuration"]
+        nodes = [node for node in plan_for(profile, "linux")["nodes"]
+                 if node["id"] in {"wireguard.talos-tunnel", "wireguard.endpoint-switch"}]
         self.assertEqual({node["id"]: node["supported"] for node in nodes}, {
-            "config:wireguard.talos-tunnel": False, "config:wireguard.endpoint-switch": False})
+            "wireguard.talos-tunnel": False, "wireguard.endpoint-switch": False})
 
     def test_only_the_profiles_os_requirements_join_the_closure(self):
         # Windows' switch requires the WireGuard app, which Mack excludes.
-        app_ids, *_ = resolve_machine_selections_with_sources(mack_profile())
-        self.assertNotIn("wireguard", app_ids)
+        config_ids, *_ = resolve_machine_selections_with_sources(mack_profile())
+        self.assertNotIn("package.wireguard", config_ids)
 
     def test_bundles_carry_the_scripts_and_no_secrets(self):
         profile = mack_profile()
-        app_ids, config_ids, configs, app_sources, config_sources = (
+        config_ids, configs, config_sources = (
             resolve_machine_selections_with_sources(profile))
-        apps, _ = load_application_catalog()
         with tempfile.TemporaryDirectory() as temporary:
             payload = Path(temporary) / "payload"
             payload.mkdir()
             build.copy_bundle_sources(payload, "mack", ROOT / "profiles" / "mack.json", "macos",
-                                      config_ids, configs, app_ids, apps, load_verification_catalog(),
-                                      app_sources, config_sources)
+                                      config_ids, configs, config_sources)
             for name in ("lib.sh", "tunnel-up.sh", "endpoint-switch.sh"):
                 self.assertTrue((payload / "platforms/macos/wireguard" / name).is_file(), name)
             plan_text = (payload / "execution-plan.json").read_text(encoding="utf-8")

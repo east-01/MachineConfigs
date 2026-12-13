@@ -14,12 +14,12 @@ Kind `pinned-apps` (configuration `desktop.pinned-apps`) says which apps a machi
 ## Where each part lives
 
 - **Order: the profile.** It is machine-specific intent. The catalog has no default list, so selecting the configuration without a `taskbar` or `start_menu` list fails the build.
-- **What to pin for an ID: `catalog/launch-targets.yaml`.** Profiles never contain paths or Windows identifiers.
+- **What to pin for an ID: `launch:` in the configuration's OS block.** Packages use `package.*`; OS-provided apps use `os.*` and kind `os-app`. Profiles never contain paths or Windows identifiers. There is no separate launch-target catalog.
 
 ```json
 "configuration_includes": ["desktop.pinned-apps"],
 "configuration_settings": {
-  "desktop.pinned-apps": {"taskbar": ["firefox", "vscode", "terminal"]}
+  "desktop.pinned-apps": {"taskbar": ["package.firefox", "package.vscode", "os.terminal"]}
 }
 ```
 
@@ -27,7 +27,27 @@ A Windows profile uses the same IDs and can add `"start_menu": [...]`.
 
 ### Launch targets
 
-An entry is keyed by an application ID, or by an ID for an app that ships with the OS (`os_provided: true`, for example `terminal`). Each has a `macos` and a `windows` value: `<type>@<value>`, or `null` when the target has not been determined.
+Package and `os-app` OS blocks may contain `launch: <type>@<value>`.
+For `os-app`, launch is required. An absent launch key means not pinnable
+or not determined, not a null record. macOS launch and verify-file `.app`
+paths must agree when both are present.
+
+```yaml
+configurations:
+  os.terminal:
+    macos:
+      kind: os-app
+      launch: app@/System/Applications/Utilities/Terminal.app
+    windows:
+      kind: os-app
+      launch: aumid@Microsoft.WindowsTerminal_8wekyb3d8bbwe!App
+  package.obsidian:
+    macos:
+      kind: package
+      provider: homebrew-cask
+      package: obsidian
+      launch: app@/Applications/Obsidian.app
+```
 
 | Type | OS | Value |
 |---|---|---|
@@ -39,12 +59,21 @@ The Windows values were read with `Get-StartApps` on Windows 11 build 26200. Con
 
 ## Build-time rules
 
-- Lists are non-empty, without duplicates, and contain only IDs from `launch-targets.yaml`.
+- Lists are non-empty, without duplicates, and contain only catalog IDs with a launch target on the selected OS where a pinning consumer exists.
 - A surface the OS doesn't have is an error.
-- Pinning never installs anything. A pinned application must already be selected by the profile, otherwise the build fails.
-- A pinned app with a package target becomes a prerequisite: if it is not installed, the node is BLOCKED. Manual-install apps such as Xcode are not prerequisites, because the runner can't prove they are installed. The consumer checks the bundle path for every app instead.
-- On an OS with a consumer, a `null` launch target is an error. On one without, it is allowed, so a Windows profile can record its order now.
+- Pinning never installs packages. A pinned package must already be selected, otherwise the build fails. Pinned `os.*` apps join selection automatically: they are read-only checks, not installs.
+- The pin configuration depends on every pinned OS app and non-manual pinned package. Manual packages such as Xcode are not prerequisites; the pin consumer checks the launch path itself.
+- These edges derive from profile-specific pin order and are the sole exception to catalog-declared `requires`.
 - The build review shows each list in order.
+
+### OS-app probes
+
+An `os-app` node is CONVERGED when its macOS bundle exists with
+`Contents/Info.plist`, its Windows AUMID appears in `Get-StartApps`, or its
+Windows shortcut exists. Otherwise it is FAILED with the absent target.
+There is no apply remediation, interaction or elevation. Finder has no
+macOS launch block because it cannot be moved. Terminal and System Settings
+paths are checked rather than assumed from package presence.
 
 ## macOS consumer
 
@@ -90,6 +119,7 @@ The Windows values were read with `Get-StartApps` on Windows 11 build 26200. Con
 
 | Date | OS | Ran | Result |
 |---|---|---|---|
+| 2026-12-13 | Windows 11 build 26200, Python 3.13 build venv | `test_pinned_apps.py`, `test_build.py`, validator, all-profile archive builds and isolated JSON dry-runs | Passed; schema-2 IDs/inline launch/OS-app selection and pin dependencies covered. Full integration totals are in [the migration record](package-kind-migration.md#test-record). No real Dock or Windows policy apply |
 | 2026-12-10 | Windows 11 build 26200 (build PC, unelevated, PowerShell 5.1) | Windows consumer: layout generation and order, verify's wanted-order message, and drift on another layout policy; full suite. The apply path (refusals, backup, elevated step) has not been run | 197 tests OK (1 skipped); validator PASS |
 | 2026-12-10 | Windows 11 (build venv, Git Bash) | Full suite (real consumer with fake `defaults`/`killall`), validator, `bash -n dispatch.sh`, Python 3.9 `ast` check, Mack bundle build in a temp folder plus bundled `--dry-run --only desktop.pinned-apps`. | 163 tests OK (1 skipped); validator PASS |
 | 2026-12-10 | macOS (Mack) | Reported by the operator ("works well"); no output was recorded | Works |
@@ -104,5 +134,5 @@ The Windows values were read with `Get-StartApps` on Windows 11 build 26200. Con
 **Not individually confirmed on Mack:**
 - `defaults write … -array` accepting the generated tiles
 - the Dock picking up the order after `killall Dock`, and over SSH
-- the `terminal` and `system-settings` paths on the installed macOS version
+- the `os.terminal` and `os.system-settings` paths on the installed macOS version (now checked by read-only `os-app` probes)
 - `--audit` reporting CONVERGED after the Dock rewrites its own preferences

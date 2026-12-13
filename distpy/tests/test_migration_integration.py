@@ -1,0 +1,65 @@
+"""Build real profile bundles and run their isolated, read-only JSON CLI."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import build
+
+
+class MigrationIntegrationTests(unittest.TestCase):
+    def test_every_profile_bundles_and_dry_runs_without_an_adapter(self):
+        for profile_path in sorted((build.ROOT / "profiles").glob("*.json")):
+            with self.subTest(profile=profile_path.stem), tempfile.TemporaryDirectory() as folder:
+                profile = json.loads(profile_path.read_text(encoding="utf-8"))
+                platform = profile["identity"]["operating_system"]
+                ids, definitions, sources = build.resolve_machine_selections_with_sources(profile)
+                payload = Path(folder) / "bundle"
+                payload.mkdir()
+                build.copy_bundle_sources(
+                    payload, profile["id"], profile_path, platform, ids, definitions, sources)
+                plan = json.loads((payload / "execution-plan.json").read_text(encoding="utf-8"))
+                self.assertEqual(plan["schema_version"], 2)
+                self.assertEqual({node["id"] for node in plan["nodes"]}, set(ids))
+                seen = set()
+                for node in plan["nodes"]:
+                    self.assertNotIn("type", node)
+                    self.assertIn(".", node["id"])
+                    self.assertNotIn(":", node["id"])
+                    self.assertLessEqual(set(node["depends_on"]), seen)
+                    self.assertLessEqual(set(node.get("verify", {})), {"command", "files"})
+                    seen.add(node["id"])
+                for removed in ("apps", "application-groups.yaml", "configuration-groups.yaml",
+                                "verification.yaml", "launch-targets.yaml"):
+                    self.assertFalse((payload / "catalog" / removed).exists(), removed)
+                # A dry-run must not load an OS adapter, even on a different host.
+                adapter = payload / "platforms" / platform / "adapter.py"
+                adapter.write_text("raise RuntimeError('dry-run loaded an adapter')\n", encoding="utf-8")
+                result = subprocess.run(
+                    [sys.executable, "-I", str(payload / "platforms/shared/configure.py"),
+                     "--root", str(payload), "--profile", profile["id"], "--platform", platform,
+                     "--dry-run", "--json", "--non-interactive"],
+                    capture_output=True, text=True, encoding="utf-8", timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                document = json.loads(result.stdout)
+                self.assertEqual(document["schema_version"], 4)
+                self.assertEqual(document["mode"], "dry-run")
+                self.assertIsNone(document["converged"])
+                self.assertEqual({node["id"] for node in document["nodes"]}, set(ids))
+                self.assertTrue(all("kind" in node and "type" not in node
+                                    for node in document["nodes"]))
+
+    def test_legacy_profile_fields_fail_instead_of_silently_losing_packages(self):
+        profile = json.loads((build.ROOT / "profiles/mack.json").read_text(encoding="utf-8"))
+        for key in ("application_groups", "application_includes", "application_excludes"):
+            with self.subTest(key=key):
+                stale = {**profile, key: []}
+                with self.assertRaises(ValueError):
+                    build.resolve_machine_selections_with_sources(stale)
+
+
+if __name__ == "__main__":
+    unittest.main()

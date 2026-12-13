@@ -1,29 +1,83 @@
-# Catalog serialization decision
+# Catalog serialization and configuration model
 
-**Decision:** application records are YAML split across every `*.yaml` directly under `catalog/apps/`; each file contains an `applications` mapping. The verifier and application-group catalogs remain `catalog/verification.yaml` and `catalog/application-groups.yaml`. Machine profiles and preserved external inventories remain JSON where they are generated or source-defined. Application IDs are the only identity keys; display names and categories were removed from the catalog. Application IDs are kept alphabetically within each thematic file, and duplicate IDs across files are invalid.
+Packages are ordinary configurations of kind `package`; the agreed design
+and migration details are in [Package-kind migration](package-kind-migration.md).
+Administrator-edited catalogs are YAML, profiles are JSON. The builder uses
+PyYAML with duplicate-key rejection; the bundled runner consumes the generated
+JSON execution plan, never parses YAML with shell text tools.
 
-An application's platform target is one scalar: `<provider>@<package-id>`, an HTTPS manual installation page, or `null` for unsupported. Split a package target at the first `@`; package IDs can contain `@` themselves (for example versioned formula IDs). Providers encode install type and source where needed (`homebrew-formula`, `homebrew-cask`, `winget`, `winget-msstore`, `chocolatey`, `apt`). `winget-msstore` means use WinGet with `--source msstore`; it is distinct from the community `winget` repository. Current Windows and Ubuntu apt package mappings and their audit methods are recorded in `docs/specs/windows-package-mappings.md` and `docs/specs/ubuntu-apt-mappings.md`.
+## Layout and identity
 
-Verification records live separately in `catalog/verification.yaml` under the top-level `verification` map, keyed by app ID and platform. Every application has explicit Windows, macOS, and Linux entries in both catalogs. A verification entry is either `null` when no good command-line check is available, or a mapping with a required `status` (`verified`, `manual`, `pending-verification`, or `unsupported`), optional `command` containing a concrete read-only check, optional `files` (below), an optional `note`, and optional `evidence` containing an authoritative HTTPS source. A command is only appropriate when it reliably identifies the installed application. `pending-verification` means research remains unresolved, not that the app is unavailable. An absent application target with a pending state is unresolved, while explicit application-target `null` means unsupported.
+- Every `catalog/configs/*.yaml` has a top-level `configurations:` mapping.
+  Package files use `packages-*.yaml`. No separate application catalog.
+- IDs contain a dot, are globally unique and alphabetized within every file.
+  Packages use `package.*`; OS-provided launchable apps use `os.*`.
+- `catalog/groups/*.yaml` maps group names to explicit ID lists. Groups may
+  mix kinds. Duplicate group names across files are errors.
+- Profiles use only `configuration_groups`, `configuration_includes`,
+  `configuration_excludes`; exclusions win over direct/group inclusion.
+- Every OS block uses one `requires: [id, …]` list. Unknown IDs, cycles,
+  excluded prerequisites and requirements lacking same-OS blocks are errors.
 
-`files` lists absolute paths of an app's program file. They are alternatives, for example an all-users and a per-user folder, and one match is enough. A `verified` record needs a `command`, `files` or both.
+```yaml
+configurations:
+  package.git:
+    macos:
+      kind: package
+      provider: homebrew-formula
+      package: git
+      verify:
+        command: git --version
+        evidence: https://formulae.brew.sh/formula/git
+```
 
-- Windows paths start with `%ProgramFiles%`, `%ProgramFiles(x86)%`, `%LOCALAPPDATA%` or a drive letter; macOS paths start with `/`. No other variables and no `..`. Linux has no file check yet.
-- `*` stands for part of one folder or file name, for versions (`sdk\8.*\dotnet.dll`). It doesn't cross folders.
-- A macOS `.app` counts only if it contains `Contents/Info.plist`. If the app also has a macOS launch target, the validator requires the same path.
-- Most Windows vendors don't document install folders. A record with only `files` may therefore have a `note` saying where the path was seen, instead of `evidence`. Don't guess a path: leave the app `null` (MANUAL) until it has been seen.
-- A command with a pipe or anything else outside the runner's allowlist is never run. Prefer `files` in that case.
+OS blocks are present only where an install route is known. Selecting an
+entry with no block for the profile OS fails the build with selection
+sources and an exclusion hint. An existing block with an unimplemented
+kind remains UNSUPPORTED. Absence does not distinguish unresearched from
+unavailable; package availability still requires authoritative evidence.
 
-An application can need a configuration on one OS, for example Docker needs WSL. It names it in `requires_configurations`, a map from OS to configuration IDs. The configuration then joins the selection, is applied first, and blocks the application until it converges. Excluding it while the application is selected fails the build.
+## Packages
 
-Launch targets live in `catalog/launch-targets.yaml` under `launch_targets`, keyed by application ID or by the ID of an app that ships with the OS (`os_provided: true`). They say what to pin in the Dock, taskbar or Start menu, which a package ID does not tell. `null` means not determined yet. Formats are in [Pinned apps](pinned-apps.md).
+`provider` is required. macOS allows `homebrew-formula`, `homebrew-cask`,
+`manual`; Windows `winget`, `winget-msstore`, `chocolatey`, `manual`;
+Linux `apt`, `homebrew-formula`, `manual`. Wrong-OS providers fail builds.
+Non-manual providers require `package` and forbid `url`; manual requires
+HTTPS `url`. Provider IDs stay here, not in profiles.
+Chocolatey blocks explicitly require `package.chocolatey`.
 
-Application groups are selection bundles, not dependency declarations or ordering guarantees. `essentials-win` includes the logical `chocolatey` application so Windows profiles can select the bootstrap prerequisite explicitly. Chocolatey itself is installed by winget (`Chocolatey.Chocolatey`). Any application with a `chocolatey@` target makes it a prerequisite automatically, so a profile doesn't have to select the group for ordering. If Chocolatey can't be installed, the applications that need it are BLOCKED.
+Research records and caveats remain in [Windows mappings](windows-package-mappings.md)
+and [Ubuntu mappings](ubuntu-apt-mappings.md). Migration changes representation,
+not evidence that a package exists.
 
-Machine profiles do not use `roles` or `modules` fields. Application selection uses `application_groups`, `application_includes`, and `application_excludes`; exclusions win over group and direct inclusions. Configuration selection uses `configuration_groups`, `configuration_includes`, and `configuration_excludes` with the same additive-inclusion and exclusion-wins behavior.
+## Inline verification and launch
 
-**Tradeoff:** YAML is not available in a fresh macOS shell by default. Shell must not parse it with `grep`, `sed`, or assumptions about formatting. Any catalog-consuming command must check for an explicitly supported parser and fail clearly when absent. `yq` is the proposed CLI parser; this project does not yet install or rely on it at runtime, and catalog resolution remains unimplemented.
+Optional `verify:` accepts `command`, `files`, `evidence`, `note`, never
+`status`. Require command or files, plus evidence or note. No verify key
+means “verify manually” after install. Only command/files enter plan nodes.
 
-**Validation:** `distpy/tests/validate-data.py` uses PyYAML and is a development/test dependency only. The project has not added PyYAML to macOS bootstrap. A future parser choice must be evaluated for supported YAML version, JSON conversion semantics, availability on Apple Silicon/Intel, and safe handling of scalar strings before enabling package execution.
+- Commands must pass the runner's read-only argv allowlist; no shell operators.
+- Windows paths use the existing allowed environment roots or drive letters;
+  macOS paths are absolute. No `..` or arbitrary variable expansion.
+- `*` matches within one name, never across folders; alternatives are ORed.
+- macOS `.app` existence requires `Contents/Info.plist`.
+- `launch:` is allowed only on `package` and `os-app` blocks, required for
+  `os-app`. Launch syntax and macOS verify-file paths must agree; see
+  [Pinned apps](pinned-apps.md).
 
-Keep application logical IDs independent of Homebrew package names. Package mappings remain marked unverified until checked against live provider metadata.
+`common:` merges shallowly under existing OS blocks; it cannot set `kind`,
+`requires` or `source` or create OS support. An OS `verify` replaces the
+entire common verify mapping. Profile overrides remain allowlisted by kind.
+
+## Validation
+
+Run `distpy/tests/validate-data.py` and the builder tests. They enforce the
+catalog contract, profile schema 2 and buildable profile closures.
+Tests and OS-specific limitations are recorded in the migration specification.
+
+### Migration test record
+
+2026-12-13, Windows 11 build 26200, Python 3.13 build venv:
+`validate-data.py`, builder tests and all-profile bundle/JSON dry-run
+integration tests passed. See the [integration record](package-kind-migration.md#test-record)
+for commands and totals. No provider availability research was rerun.

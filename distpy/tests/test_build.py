@@ -17,12 +17,9 @@ from build import (
     deliver_scp,
     remote_run_commands,
     deliver_usb,
-    application_install_order,
     build_execution_plan,
     build_readiness_table,
-    load_application_catalog,
     load_configuration_catalogs,
-    load_verification_catalog,
     resolve_selection,
     resolve_machine_selections,
     resolve_machine_selections_with_sources,
@@ -38,13 +35,11 @@ from runner import providers as runner_providers
 
 def mack_plan():
     profile = json.loads((ROOT / "profiles/mack.json").read_text(encoding="utf-8"))
-    app_ids, config_ids, configs, app_sources, config_sources = (
+    config_ids, configs, config_sources = (
         resolve_machine_selections_with_sources(profile)
     )
-    apps, _ = load_application_catalog()
     return build_execution_plan(
-        "mack", "macos", app_ids, config_ids, configs, apps,
-        load_verification_catalog(), app_sources, config_sources,
+        "mack", "macos", config_ids, configs, config_sources,
     )
 
 
@@ -143,46 +138,43 @@ class VersionTests(unittest.TestCase):
 class SelectionTests(unittest.TestCase):
     def test_profile_resolution_adds_configuration_app_and_config_dependencies(self):
         profile = json.loads((ROOT / "profiles/mack.json").read_text(encoding="utf-8"))
-        app_ids, config_ids, _ = resolve_machine_selections(profile)
-        self.assertNotIn("wireguard", app_ids)
-        self.assertIn("wireguard-tools", app_ids)
+        config_ids, _ = resolve_machine_selections(profile)
+        self.assertNotIn("package.wireguard", config_ids)
+        self.assertIn("package.wireguard-tools", config_ids)
         self.assertIn("wireguard.talos-tunnel", config_ids)
 
-    def test_application_install_order_is_dependency_first(self):
-        order = application_install_order(
-            ["onepassword-cli", "onepassword"],
-            {
-                "onepassword": {"macos": "homebrew-cask@1password", "depends_on": []},
-                "onepassword-cli": {"macos": "homebrew-cask@1password-cli", "depends_on": ["onepassword"]},
-            },
-        )
-        self.assertEqual(order, ["onepassword", "onepassword-cli"])
+    def test_independent_nodes_order_by_id_only(self):
+        self.assertEqual(topological_order({
+            "z.package": {"depends_on": []}, "a.config": {"depends_on": []},
+        }), ["a.config", "z.package"])
 
     def test_mack_execution_plan_orders_the_mixed_pool(self):
         plan = mack_plan()
         ids = [node["id"] for node in plan["nodes"]]
         self.assertEqual(plan["platform"], "macos")
-        self.assertIn("app:wireguard-tools", ids)
-        self.assertNotIn("app:wireguard", ids)
+        self.assertEqual(plan["schema_version"], 2)
+        self.assertTrue(all("type" not in node and "check" not in node for node in plan["nodes"]))
+        self.assertIn("package.wireguard-tools", ids)
+        self.assertNotIn("package.wireguard", ids)
         position = ids.index
-        self.assertLess(position("app:onepassword"), position("app:onepassword-cli"))
-        self.assertLess(position("app:onepassword-cli"), position("check:onepassword.session"))
-        self.assertLess(position("check:onepassword.session"), position("config:wireguard.talos-tunnel"))
-        self.assertLess(position("config:wireguard.talos-tunnel"), position("check:wireguard.smb-path"))
-        self.assertLess(position("check:wireguard.smb-path"), position("config:smb.storage"))
+        self.assertLess(position("package.onepassword"), position("package.onepassword-cli"))
+        self.assertLess(position("package.onepassword-cli"), position("onepassword.session"))
+        self.assertLess(position("onepassword.session"), position("wireguard.talos-tunnel"))
+        self.assertLess(position("wireguard.talos-tunnel"), position("wireguard.smb-path"))
+        self.assertLess(position("wireguard.smb-path"), position("smb.storage"))
         by_id = {node["id"]: node for node in plan["nodes"]}
         self.assertEqual(
-            set(by_id["config:smb.storage"]["depends_on"]),
-            {"app:onepassword-cli", "app:wireguard-tools", "config:wireguard.talos-tunnel",
-             "check:onepassword.session", "check:wireguard.smb-path"},
+            set(by_id["smb.storage"]["depends_on"]),
+            {"package.wireguard-tools", "wireguard.talos-tunnel",
+             "onepassword.session", "wireguard.smb-path"},
         )
-        self.assertTrue(by_id["config:wireguard.talos-tunnel"]["interactive"])
-        self.assertTrue(by_id["config:ssh.authorized_keys"]["refresh_on_apply"])
+        self.assertTrue(by_id["wireguard.talos-tunnel"]["interactive"])
+        self.assertTrue(by_id["ssh.authorized_keys"]["refresh_on_apply"])
         self.assertEqual(
-            [member["id"] for member in by_id["config:zsh-profile-snippets"]["members"]],
+            [member["id"] for member in by_id["shell.zsh-loader"]["members"]],
             ["zsh.example"],
         )
-        self.assertEqual(by_id["app:xcode"]["target"], "https://developer.apple.com/xcode/")
+        self.assertEqual(by_id["package.xcode"]["url"], "https://developer.apple.com/xcode/")
         # Every dependency precedes its dependent.
         for index, node in enumerate(plan["nodes"]):
             for dependency in node["depends_on"]:
@@ -201,15 +193,15 @@ class SelectionTests(unittest.TestCase):
 
     def test_mack_remote_login_is_independent_interactive_and_elevated(self):
         by_id = {node["id"]: node for node in mack_plan()["nodes"]}
-        remote = by_id["config:ssh.remote-login"]
+        remote = by_id["ssh.remote-login"]
         self.assertEqual(remote["kind"], "remote-login")
         # Only an advisory prerequisite: password SSH must stay reachable even
         # when the 1Password-backed authorized_keys node is blocked.
-        self.assertEqual(remote["depends_on"], ["check:filevault.unattended-boot"])
-        filevault = by_id["check:filevault.unattended-boot"]
+        self.assertEqual(remote["depends_on"], ["filevault.unattended-boot"])
+        filevault = by_id["filevault.unattended-boot"]
         self.assertTrue(filevault["advisory"])
-        self.assertEqual(filevault["check"], "filevault-unattended-boot")
-        self.assertFalse(by_id["check:wireguard.smb-path"]["advisory"])
+        self.assertEqual(filevault["kind"], "filevault-unattended-boot")
+        self.assertFalse(by_id["wireguard.smb-path"]["advisory"])
         self.assertEqual(remote["args"], [])
         self.assertTrue(remote["supported"])
         self.assertTrue(remote["interactive"])
@@ -221,7 +213,7 @@ class SelectionTests(unittest.TestCase):
             for config_id, kind in (("ssh.remote-login", "remote-login"),
                                     ("power.always-on", "power-settings")):
                 with self.subTest(platform=platform, config_id=config_id):
-                    plan = build_execution_plan("t", platform, [], [config_id], configurations, {}, {})
+                    plan = build_execution_plan("t", platform, [config_id], configurations)
                     node = plan["nodes"][0]
                     self.assertEqual(node["kind"], kind)
                     self.assertFalse(node["supported"])
@@ -229,7 +221,7 @@ class SelectionTests(unittest.TestCase):
 
     def test_mack_power_settings_args_come_from_the_macos_spec(self):
         by_id = {node["id"]: node for node in mack_plan()["nodes"]}
-        power = by_id["config:power.always-on"]
+        power = by_id["power.always-on"]
         self.assertEqual(power["kind"], "power-settings")
         self.assertEqual(power["args"], ["sleep=0", "womp=1", "autorestart=1"])
         self.assertEqual(power["depends_on"], [])
@@ -240,8 +232,8 @@ class SelectionTests(unittest.TestCase):
             with self.subTest(settings=settings):
                 with self.assertRaises(ValueError):
                     build_execution_plan(
-                        "t", "macos", [], ["power.x"],
-                        {"power.x": {"macos": {"kind": "power-settings", "settings": settings}}}, {}, {},
+                        "t", "macos", ["power.x"],
+                        {"power.x": {"macos": {"kind": "power-settings", "settings": settings}}},
                     )
 
     def test_execution_plan_is_deterministic_and_secret_free(self):
@@ -263,9 +255,8 @@ class SelectionTests(unittest.TestCase):
 
     def test_unsupported_kind_stays_visible_instead_of_failing_the_build(self):
         plan = build_execution_plan(
-            "test", "linux", [], ["ssh.config"],
+            "test", "linux", ["ssh.config"],
             {"ssh.config": {"linux": {"kind": "ssh-config", "source": "ssh/extended.conf"}}},
-            {}, {},
         )
         node = plan["nodes"][0]
         self.assertFalse(node["supported"])
@@ -274,16 +265,15 @@ class SelectionTests(unittest.TestCase):
     def test_mack_bundle_contains_execution_plan_and_shared_runner(self):
         profile_path = ROOT / "profiles" / "mack.json"
         profile = json.loads(profile_path.read_text(encoding="utf-8"))
-        app_ids, config_ids, configs, app_sources, config_sources = (
+        config_ids, configs, config_sources = (
             resolve_machine_selections_with_sources(profile)
         )
-        apps, _ = load_application_catalog()
         with tempfile.TemporaryDirectory() as temporary:
             payload = Path(temporary) / "payload"
             payload.mkdir()
             copy_bundle_sources(
                 payload, "mack", profile_path, "macos", config_ids, configs,
-                app_ids, apps, load_verification_catalog(), app_sources, config_sources,
+                config_sources,
             )
             plan = json.loads((payload / "execution-plan.json").read_text(encoding="utf-8"))
             self.assertEqual(plan, mack_plan())
@@ -308,14 +298,10 @@ class SelectionTests(unittest.TestCase):
         self.assertIn("allowlist", reason)
 
     def test_build_selection_tables_list_app_targets_and_config_payloads(self):
-        app_table, config_table = build_selection_tables(
-            ["chocolatey", "rustdesk"],
-            ["powershell.base64-tools"],
+        config_table = build_selection_tables(
+            ["package.rustdesk", "powershell.base64-tools"],
             {
-                "chocolatey": {"windows": "https://chocolatey.org/install"},
-                "rustdesk": {"windows": "chocolatey@rustdesk", "macos": "homebrew-cask@rustdesk"},
-            },
-            {
+                "package.rustdesk": {"windows": {"kind": "package", "provider": "chocolatey", "package": "rustdesk"}},
                 "powershell.base64-tools": {
                     "windows": {
                         "kind": "powershell-profile-snippet",
@@ -324,22 +310,15 @@ class SelectionTests(unittest.TestCase):
                 }
             },
             {
-                "chocolatey": ["win-essentials"],
-                "rustdesk": ["direct profile include", "remote-access"],
+                "package.rustdesk": ["direct profile include", "remote-access"],
+                "powershell.base64-tools": ["windows-powershell-workstation"],
             },
-            {"powershell.base64-tools": ["windows-powershell-workstation"]},
             "windows",
         )
         self.assertEqual(
-            list(zip(*(column._cells for column in app_table.columns))),
-            [
-                ("chocolatey", "win-essentials", "https://chocolatey.org/install"),
-                ("rustdesk", "direct profile include, remote-access", "chocolatey@rustdesk"),
-            ],
-        )
-        self.assertEqual(
             list(zip(*(column._cells for column in config_table.columns))),
-            [(
+            [("Applications", "package.rustdesk", "direct profile include, remote-access", "package", "rustdesk"), (
+                "Configurations",
                 "powershell.base64-tools",
                 "windows-powershell-workstation",
                 "powershell-profile-snippet",
@@ -365,21 +344,20 @@ class SelectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unknown selection IDs"):
             resolve_selection(["missing"], [], [], {}, set())
 
-    def test_profile_application_include_and_exclude_fields_resolve(self):
+    def test_profile_configuration_include_and_exclude_fields_resolve(self):
         profile = {
-            "application_includes": ["rustdesk"],
-            "application_groups": ["win-essentials"],
-            "application_excludes": ["rustdesk"],
+            "identity": {"operating_system": "windows"},
             "configuration_includes": ["powershell.history-tools"],
             "configuration_groups": ["windows-powershell-workstation"],
             "configuration_excludes": ["powershell.kubectl-tools"],
         }
-        app_ids, config_ids, _ = resolve_machine_selections(profile)
-        self.assertEqual(app_ids, ["chocolatey"])
-        self.assertEqual(config_ids, [
+        config_ids, _ = resolve_machine_selections(profile)
+        self.assertEqual(set(config_ids), {
             "powershell.base64-tools", "powershell.history-tools",
             "powershell.terminal-tab-identity", "powershell.terminal-tab-identity-table",
-        ])
+            "shell.powershell-loader",
+            "powershell.execution-policy",
+        })
 
     def test_windows_profile_catalog_and_groups_resolve(self):
         configurations, groups = load_configuration_catalogs()
@@ -390,15 +368,13 @@ class SelectionTests(unittest.TestCase):
             groups,
             set(configurations),
         )
-        self.assertEqual(
-            selected,
-            ["powershell.base64-tools", "powershell.kubectl-tools",
-             "powershell.terminal-tab-identity", "powershell.terminal-tab-identity-table"],
-        )
+        self.assertTrue({"powershell.base64-tools", "powershell.kubectl-tools",
+                         "powershell.terminal-tab-identity", "powershell.terminal-tab-identity-table"} <= set(selected))
         self.assertEqual(
             set(groups["windows-powershell-full-profile"]),
-            {config_id for config_id, definition in configurations.items()
-             if (definition.get("windows") or {}).get("kind") == "powershell-profile-snippet"},
+             {config_id for config_id, definition in configurations.items()
+              if (definition.get("windows") or {}).get("kind") in {
+                  "powershell-profile-snippet", "powershell-profile-loader"}},
         )
         for config_id, definition in configurations.items():
             if (definition.get("windows") or {}).get("kind") == "powershell-profile-snippet":
@@ -453,13 +429,17 @@ class SelectionTests(unittest.TestCase):
                 )
                 payload = root / "payload"
                 payload.mkdir()
+                profile = json.loads(profile_path.read_text(encoding="utf-8"))
+                profile["configuration_includes"] = [config_id]
+                config_ids, effective, sources = resolve_machine_selections_with_sources(profile)
                 copy_bundle_sources(
                     payload,
                     "test-profile",
                     profile_path,
                     platform,
-                    [config_id],
-                    configurations,
+                    config_ids,
+                    effective,
+                    sources,
                 )
                 entrypoint = "configuremachine.ps1" if platform == "windows" else "configuremachine.sh"
                 self.assertTrue((payload / entrypoint).is_file())
@@ -494,6 +474,258 @@ class SelectionTests(unittest.TestCase):
             self.assertFalse(
                 (payload / "config/windows/powershell/profile/kubectl-tools.ps1").exists()
             )
+
+
+class UnifiedCatalogTests(unittest.TestCase):
+    def resolve(self, definitions, includes=None, groups=None, excludes=None, platform="windows"):
+        profile = {
+            "identity": {"operating_system": platform},
+            "configuration_includes": includes or [],
+            "configuration_groups": ["g"] if groups else [],
+            "configuration_excludes": excludes or [],
+        }
+        with patch("build.load_configuration_catalogs", return_value=(definitions, {"g": groups or []})):
+            return resolve_machine_selections_with_sources(profile)
+
+    def test_requires_closure_and_sources(self):
+        definitions = {
+            "ssh.keys": {"windows": {"kind": "future", "requires": ["onepassword.session"],
+                                    "source": {"type": "onepassword-field"}}},
+            "onepassword.session": {"windows": {"kind": "onepassword-session", "requires": ["package.cli"]}},
+            "package.cli": {"windows": {"kind": "package", "provider": "winget", "package": "Vendor.Cli",
+                                       "requires": ["package.desktop"]}},
+            "package.desktop": {"windows": {"kind": "package", "provider": "winget", "package": "Vendor.Desktop"}},
+        }
+        ids, effective, sources = self.resolve(definitions, ["ssh.keys"])
+        self.assertEqual(set(ids), set(definitions))
+        self.assertEqual(sources["onepassword.session"], ["configuration ssh.keys"])
+        plan = build_execution_plan("t", "windows", ids, effective, sources)
+        self.assertEqual([node["id"] for node in plan["nodes"]],
+                         ["package.desktop", "package.cli", "onepassword.session", "ssh.keys"])
+        check = plan["nodes"][2]
+        self.assertTrue(check["live_testable"] and check["interactive"])
+        self.assertFalse(plan["nodes"][0]["reapply_on_failed"])
+        for node in plan["nodes"]:
+            for trait in ("live_testable", "reapply_on_failed", "replace_on_drift", "section",
+                          "interactive", "elevation", "refresh_on_apply", "advisory"):
+                self.assertIn(trait, node)
+
+    def test_cycles_unknown_and_exclusion_conflicts(self):
+        for dependencies, excludes, message in (
+            (["a.config"], [], "cycle"), (["unknown.config"], [], "Unknown"),
+            (["b.config"], ["b.config"], "explicitly excluded"),
+        ):
+            definitions = {
+                "a.config": {"windows": {"kind": "future", "requires": dependencies}},
+                "b.config": {"windows": {"kind": "future"}},
+            }
+            with self.subTest(dependencies=dependencies), self.assertRaisesRegex(ValueError, message):
+                self.resolve(definitions, ["a.config"], excludes=excludes)
+
+    def test_missing_os_for_direct_and_group_package_and_configuration(self):
+        for identifier, kind in (("package.x", "package"), ("other.x", "future")):
+            definitions = {identifier: {"macos": {"kind": kind}}}
+            for via_group in (False, True):
+                with self.subTest(identifier=identifier, group=via_group):
+                    kwargs = {"groups": [identifier]} if via_group else {"includes": [identifier]}
+                    with self.assertRaisesRegex(ValueError, rf"{identifier}.*windows.*configuration_excludes"):
+                        self.resolve(definitions, **kwargs)
+                    ids, _, _ = self.resolve(definitions, excludes=[identifier], **kwargs)
+                    self.assertEqual(ids, [])
+
+    def test_all_package_providers_and_traits(self):
+        import build
+        for platform, providers in build.PACKAGE_PROVIDERS.items():
+            for provider in providers:
+                spec = {"kind": "package", "provider": provider}
+                spec.update({"url": "https://example.com/install"} if provider == "manual"
+                            else {"package": "vendor-package"})
+                definitions = {"package.x": {platform: spec}}
+                ids = ["package.x"]
+                if provider == "chocolatey":
+                    spec["requires"] = ["package.chocolatey"]
+                    definitions["package.chocolatey"] = {platform: {
+                        "kind": "package", "provider": "winget", "package": "Chocolatey.Chocolatey"}}
+                    ids.append("package.chocolatey")
+                with self.subTest(platform=platform, provider=provider):
+                    nodes = {node["id"]: node for node in build_execution_plan("t", platform, ids, definitions)["nodes"]}
+                    node = nodes["package.x"]
+                    self.assertEqual(node["provider"], provider)
+                    self.assertEqual(node["interactive"], provider == "chocolatey")
+                    self.assertEqual(node["elevation"], "uac-per-operation" if provider == "chocolatey" else "none")
+                    self.assertNotIn("target", node)
+
+    def test_package_and_explicit_requirement_validation(self):
+        import build
+        for spec in (
+            {"kind": "package", "provider": "apt", "package": "x"},
+            {"kind": "package", "provider": "winget"},
+            {"kind": "package", "provider": "winget", "package": "x", "url": "https://example.com"},
+            {"kind": "package", "provider": "manual", "url": "http://example.com"},
+            {"kind": "package", "provider": "chocolatey", "package": "x"},
+            {"kind": "future", "requires": {}},
+            {"kind": "future", "source": {"type": "onepassword-field"}},
+        ):
+            with self.subTest(spec=spec), self.assertRaises(ValueError):
+                build.validate_configuration_spec("windows", "package.x", spec)
+
+    def test_verify_uses_runner_allowlist_and_filters_metadata(self):
+        import build
+        base = {"kind": "package", "provider": "winget", "package": "Vendor.X"}
+        record = {"command": "x --version", "files": [r"%LOCALAPPDATA%\X\x.exe"],
+                  "evidence": "https://example.com", "note": "Observed"}
+        node = build_execution_plan("t", "windows", ["package.x"],
+                                    {"package.x": {"windows": {**base, "verify": record}}})["nodes"][0]
+        self.assertEqual(node["verify"], {key: record[key] for key in ("command", "files")})
+        for record in (
+            {}, {"command": "x --version"}, {"note": "No probe"},
+            {"command": "x --version | evil", "note": "Unsafe"},
+            {"files": ["relative.exe"], "note": "Unsafe"},
+            {"command": "x --version", "note": "Old", "status": "verified"},
+        ):
+            with self.subTest(record=record), self.assertRaises(ValueError):
+                build.validate_configuration_spec("windows", "package.x", {**base, "verify": record})
+
+    def test_malformed_provider_package_urls_and_verify_control_characters(self):
+        import build
+        for provider in ([], {}, True, None):
+            with self.subTest(provider=provider), self.assertRaises(ValueError):
+                build.validate_configuration_spec("windows", "package.x", {
+                    "kind": "package", "provider": provider, "package": "X"})
+        for url in ("https://", "https:///install", "https://host:bad/install",
+                    "https://host:65536/install", "https://host:/install",
+                    "https://user:secret@example.com/install", "https://host/has space",
+                    "https://host/\x1b[31m", "https://host/\n", "https://host\\bad/path"):
+            for field in ("url", "evidence"):
+                with self.subTest(url=url, field=field), self.assertRaises(ValueError):
+                    spec = {"kind": "package", "provider": "manual", "url": "https://example.com"}
+                    if field == "url":
+                        spec["url"] = url
+                    else:
+                        spec["verify"] = {"command": "x --version", "evidence": url}
+                    build.validate_configuration_spec("windows", "package.x", spec)
+        for package in ("-help", " X", "X ", "X\n", "X\x00", "X\x7f"):
+            with self.subTest(package=package), self.assertRaises(ValueError):
+                build.validate_configuration_spec("windows", "package.x", {
+                    "kind": "package", "provider": "winget", "package": package})
+        for record in (
+            {"command": "x\n--version", "note": "Observed"},
+            {"command": "x --version", "note": "\x1b[31m"},
+            {"files": ["/Applications/X\x7f.app"], "note": "Observed"},
+        ):
+            with self.subTest(record=record), self.assertRaises(ValueError):
+                build.validate_configuration_spec("macos", "package.x", {
+                    "kind": "package", "provider": "manual", "url": "https://example.com",
+                    "verify": record,
+                })
+
+    def test_only_target_os_requirements_join_closure_and_self_edges_fail(self):
+        definitions = {
+            "a.config": {
+                "windows": {"kind": "future", "requires": ["b.config"]},
+                "macos": {"kind": "future", "requires": ["c.config"]},
+            },
+            "b.config": {"windows": {"kind": "future"}},
+            "c.config": {"macos": {"kind": "future"}},
+        }
+        self.assertEqual(self.resolve(definitions, ["a.config"])[0], ["a.config", "b.config"])
+        self.assertEqual(self.resolve(definitions, ["a.config"], platform="macos")[0], ["a.config", "c.config"])
+        definitions["a.config"]["windows"]["requires"] = ["a.config"]
+        with self.assertRaisesRegex(ValueError, "cycle"):
+            build_execution_plan("t", "windows", ["a.config"], definitions)
+        definitions["a.config"]["windows"]["requires"] = ["c.config"]
+        with self.assertRaisesRegex(ValueError, r"c.config.*windows.*configuration a.config.*configuration_excludes"):
+            self.resolve(definitions, ["a.config"])
+
+    def test_test_profile_selection_is_exact_requires_closure(self):
+        import build
+        definitions = {
+            "a.config": {"windows": {"kind": "future", "requires": ["package.x"]}},
+            "package.x": {"windows": {"kind": "package", "provider": "winget", "package": "X"}},
+            "extra.config": {"windows": {"kind": "future"}},
+        }
+        profile = {
+            "identity": {"operating_system": "windows"},
+            "test_profile_for": "a.config", "configuration_includes": ["a.config"],
+        }
+        with patch("build.load_configuration_catalogs", return_value=(definitions, {})):
+            self.assertEqual(resolve_machine_selections(profile)[0], ["a.config", "package.x"])
+            for changes in (
+                {"configuration_includes": ["a.config", "extra.config"]},
+                {"configuration_excludes": ["a.config"]},
+                {"test_profile_for": []},
+                {"test_profile_for": ["a.config", "a.config"]},
+            ):
+                with self.subTest(changes=changes), self.assertRaises(ValueError):
+                    resolve_machine_selections({**profile, **changes})
+        with self.assertRaisesRegex(ValueError, "plus requirements"):
+            build.validate_test_profile_selection(profile, ["a.config", "package.x", "extra.config"], definitions)
+
+    def test_common_verify_is_shallowly_replaced(self):
+        from build import apply_configuration_layers
+        record = {"command": "x --version", "note": "common"}
+        replacement = {"files": [r"C:\X\x.exe"], "note": "OS"}
+        merged = apply_configuration_layers({"package.x": {"common": {"verify": record},
+            "windows": {"kind": "package", "verify": replacement},
+            "macos": {"kind": "package"}}}, {})
+        self.assertEqual(merged["package.x"]["windows"]["verify"], replacement)
+        self.assertEqual(merged["package.x"]["macos"]["verify"], record)
+
+    def test_snippets_are_individual_and_loaders_derive_sorted_members(self):
+        definitions = {
+            "shell.zsh-loader": {"macos": {"kind": "zsh-profile-loader"}},
+            **{identifier: {"macos": {"kind": "zsh-profile-snippet", "source": source, "order": order,
+                                      "requires": ["shell.zsh-loader"]}}
+               for identifier, source, order in (("zsh.z", "z.zsh", 1), ("zsh.b", "b.zsh", 0),
+                                                  ("zsh.a", "a.zsh", 0))},
+        }
+        ids, effective, sources = self.resolve(definitions, ["zsh.z", "zsh.a", "zsh.b"], platform="macos")
+        nodes = {node["id"]: node for node in build_execution_plan("t", "macos", ids, effective, sources)["nodes"]}
+        self.assertEqual(set(nodes), set(definitions))
+        self.assertEqual(nodes["shell.zsh-loader"]["members"], [
+            {"id": "zsh.a", "source": "config/a.zsh", "order": 0},
+            {"id": "zsh.b", "source": "config/b.zsh", "order": 0},
+            {"id": "zsh.z", "source": "config/z.zsh", "order": 1},
+        ])
+        self.assertEqual(nodes["zsh.a"]["args"], ["config/a.zsh", "0"])
+        self.assertTrue(nodes["zsh.a"]["replace_on_drift"])
+        self.assertTrue(nodes["zsh.a"]["refresh_on_apply"])
+        self.assertFalse(nodes["shell.zsh-loader"]["replace_on_drift"])
+        plan = build_execution_plan("t", "macos", ["shell.zsh-loader"], definitions)
+        self.assertEqual(plan["nodes"][0]["members"], [])
+        self.assertNotIn("aliases", plan)
+
+    def test_ssh_config_refreshes_to_adopt_unrecorded_matching_files(self):
+        for platform in ("macos", "windows"):
+            node = build_execution_plan("t", platform, ["ssh.config"], {
+                "ssh.config": {platform: {"kind": "ssh-config", "source": "ssh/extended.conf"}},
+            })["nodes"][0]
+            self.assertTrue(node["refresh_on_apply"])
+            self.assertTrue(node["replace_on_drift"])
+
+    def test_catalog_globs_duplicate_groups_and_ids(self):
+        import build
+        import yaml
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            configs, groups = root / "catalog/configs", root / "catalog/groups"
+            configs.mkdir(parents=True)
+            groups.mkdir()
+            (configs / "one.yaml").write_text(yaml.safe_dump({"configurations": {"a.config": {"windows": {"kind": "future"}}}}))
+            (groups / "one.yaml").write_text("g: [a.config]\n")
+            (groups / "two.yaml").write_text("h: [a.config]\n")
+            with patch.object(build, "ROOT", root):
+                self.assertEqual(set(load_configuration_catalogs()[1]), {"g", "h"})
+                (groups / "two.yaml").write_text("g: [a.config]\n")
+                with self.assertRaisesRegex(ValueError, "Group names"):
+                    load_configuration_catalogs()
+                (groups / "two.yaml").unlink()
+                (configs / "two.yaml").write_text((configs / "one.yaml").read_text())
+                with self.assertRaisesRegex(ValueError, "defined more than once"):
+                    load_configuration_catalogs()
+                (configs / "two.yaml").write_text("configurations:\n  invalid: {}\n")
+                with self.assertRaisesRegex(ValueError, "dot"):
+                    load_configuration_catalogs()
 
 
 class ReplacementTests(unittest.TestCase):

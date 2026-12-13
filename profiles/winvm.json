@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "winvm",
   "identity": {
     "hostname": "winvm",
@@ -10,16 +10,13 @@
     "operating_system": "windows",
     "enrollment_binding": null
   },
-  "application_groups": ["core", "dev", "dev-expanded", "win-dev", "remote-access", "homelab-administration", "kubernetes-infrastructure"],
-  "application_includes": [],
-  "application_excludes": [],
-  "configuration_groups": ["wireguard", "windows-base", "windows-powershell-full-profile"],
+  "configuration_groups": ["core", "dev", "dev-expanded", "win-dev", "remote-access", "homelab-administration", "kubernetes-infrastructure", "wireguard", "windows-base", "windows-powershell-full-profile"],
   "configuration_includes": ["desktop.pinned-apps", "smb.storage", "ssh.authorized_keys", "power.always-on", "ssh.config", "ssh.remote-login"],
   "configuration_excludes": [],
   "configuration_settings": {
     "desktop.pinned-apps": {
-      "taskbar": ["file-explorer", "firefox", "vscode", "terminal", "onepassword", "rustdesk"],
-      "start_menu": ["firefox", "vscode", "terminal", "onepassword", "rustdesk", "file-explorer", "system-settings"]
+      "taskbar": ["os.file-explorer", "package.firefox", "package.vscode", "os.terminal", "package.onepassword", "package.rustdesk"],
+      "start_menu": ["package.firefox", "package.vscode", "os.terminal", "package.onepassword", "package.rustdesk", "os.file-explorer", "os.system-settings"]
     },
     "wireguard.talos-tunnel": {"allowed_ips": ["10.8.0.0/24", "10.13.0.0/24"]}
   }

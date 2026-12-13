@@ -7,7 +7,7 @@ configurations:
     windows:
       kind: strip-onedrive
   # WSL 2 without a Linux distribution. Not selected by hand: the applications
-  # that need it name it in `requires_configurations`.
+  # that need it name it in `requires`.
   windows.wsl:
     windows:
       kind: wsl

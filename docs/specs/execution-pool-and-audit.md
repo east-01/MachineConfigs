@@ -4,7 +4,12 @@
 
 The macOS runner used to have five mutually exclusive modes (`--dry-run`, `--verify`, `--verify-applications`, `--apply-configurations`, `--install-applications`). Apps and configurations ran as separate stages, and the operator had to sequence them by hand. A configuration whose app prerequisite was missing was blocked until a rerun in another mode. Verification output was unstructured echo lines spread across two modes.
 
-The runner now treats **applications, configurations and readiness checks as one pool**. It orders the pool by declared prerequisites and converges as much of it as the prerequisites allow. A single read-only **audit** reports where the machine stands against the bundle.
+The runner treats **all configurations, including package installs and
+readiness checks, as one pool**. It orders the pool by declared prerequisites
+and converges as much as they allow. A read-only audit reports machine state.
+The [package-kind migration](package-kind-migration.md) supersedes the old
+application track, prefixed node IDs and node `type`. Historical test records
+below describe the versions actually tested, not the new schema retroactively.
 
 ## Architecture
 
@@ -35,20 +40,35 @@ A configuration `kind` names *what* is wanted (`remote-login`, `power-settings`,
 
 ## Node model
 
-Each node in `execution-plan.json` has `id`, `type` (`application` / `configuration` / `readiness`), `name`, `selected_via`, `depends_on`, plus type-specific fields:
+Execution-plan schema **2** nodes carry `id`, `kind`, `name`,
+`selected_via`, `depends_on`, `supported`, `detail`, kind-specific data and
+behavior traits. IDs are catalog IDs such as `package.git`, `ssh.config`,
+`onepassword.session`; there is no `type` or edge-prefix translation.
 
-| Type | IDs | Fields |
-|---|---|---|
-| application | `app:<logical id>` | `target` (provider mapping or `https://` manual URL or `null`), `verification` |
-| configuration | `config:<logical id>` | `kind`, `args` (references only), `supported`, `interactive`, `elevation`, `refresh_on_apply` |
-| snippet group | `config:<kind>s` (for example `config:zsh-profile-snippets`) | `members: [{id, source, order}]`. One node per shell, because the consumer regenerates one loader per shell |
-| readiness | `check:<logical id>` | `check` (`wireguard-path`, `onepassword-session`), `args`, `supported`, `interactive` |
+| Kind/model | Data |
+|---|---|
+| `package` | `provider`, `package` or manual `url`, optional `verify` (command/files only) |
+| Ordinary configurations | Consumer `args`, references only |
+| Snippet | One node per file, requiring its catalog shell loader |
+| Shell loader | Derived ordered `members: [{id, source, order}]`; may be empty |
+| Readiness | Own kind (`onepassword-session`, `wireguard-path`, etc.) and args |
+| `os-app` | Launch target, read-only presence probe, no apply |
 
-Edges come from the catalog: app `depends_on` and `requires_configurations`, and config/readiness `requires.applications`, `requires.configurations` and `requires.readiness_checks`. Readiness checks are now catalog entries with an explicit `check:` type, and they can have their own `requires`. For example, `wireguard.smb-path` requires `wireguard-tools` plus the `wireguard.talos-tunnel` and `wireguard.endpoint-switch` configurations. Their requirements join the selection closure during resolution.
+`CONSUMERS[(OS, kind)]` and package `PROVIDER_TRAITS[(OS, provider)]`
+supply behavior: `interactive`, `elevation`, `refresh_on_apply`, `advisory`,
+`live_testable`, `reapply_on_failed`, `replace_on_drift`, `section`.
+The engine uses traits rather than type/kind tests. Plan-only uses node
+detail, while reports group by section.
 
-**Ordering**: Kahn's algorithm with a deterministic tie-break (applications, then configurations and readiness checks, then by ID). Cycles across any mix of types fail the build. So do unknown references and conflicts with an explicit exclusion.
+Edges come from one `requires: [id, …]` in each OS block. Checks are
+directly selectable configurations with their own requirements.
+Profile pin lists derive the sole extra edges; see [Pinned apps](pinned-apps.md).
 
-**Unsupported is visible, not fatal**: a selected configuration without a consumer for the target OS becomes an `UNSUPPORTED` node with a reason. Before, it aborted the whole build.
+**Ordering:** dependency-first Kahn ordering, independent nodes by ID alone.
+Unknown references, cycles and excluded requirements fail builds.
+**Missing OS block:** selecting any such entry fails the build with sources
+and a `configuration_excludes` hint. **Missing consumer:** an existing OS
+block with no implementation remains a visible UNSUPPORTED node.
 
 ## Statuses
 
@@ -59,9 +79,9 @@ One vocabulary for audit and apply:
 | `CONVERGED` | Desired state present and verified | yes |
 | `WARNING` | Advisory readiness check found something the operator should know about; never applied, never blocks | yes (counts as converged; listed under "Warnings") |
 | `MISSING` | Not present; apply would act | no |
-| `DRIFT` | Present but differs in a way apply refuses to overwrite (modified managed file, unmanaged file at a managed path, symlink) | no |
+| `DRIFT` | Local edit, unknown-origin managed file, or unsafe path/block. Eligible managed files may be replaced only with consent and backup; unsafe paths/user-owned blocks never are | no |
 | `BLOCKED` | A prerequisite is not satisfied; names the blocking node(s) and the observed state | no |
-| `UNSUPPORTED` | No mapping/consumer for this platform | no |
+| `UNSUPPORTED` | An existing OS definition has no consumer for this platform | no |
 | `MANUAL` | An engineer has to act or check by hand. Either an `https://` manual-install target (not installed by scripts) that was not found on disk, or an item that is installed but has neither a cataloged program file nor a usable command ("verify manually"). Listed under **Manual review**, not "Needs attention", and does not hold back convergence (operator decision, 2026-12-10). An absent manual install that something depends on still prevents it, because its dependents are BLOCKED | only when installed (`present: true`); a manual-install target blocks |
 | `FAILED` | Probe or apply errored, or installed-but-verification-failed | no |
 | `SKIPPED` | `--apply --non-interactive`: an interactive node that was needed but not run; the run is not converged. `--audit`: an interactive readiness check that was not tested (`waived: true`); listed under **Skipped**, does not hold back convergence | apply: no; audit: yes |
@@ -88,7 +108,7 @@ Changes to consumers made with this contract:
 - `profile-snippets.sh`: fixed a guard that compared `bash:Darwin` with `bash-profile-snippet:Darwin`, so it never matched and every Bash/Zsh snippet run exited 2 on macOS and Linux. Verify now classifies drift (unmanaged loader, edited snippet, modified hook block).
 - `ssh-config.sh`: verify detects an unmanaged or edited fragment and a modified Include block.
 - `smb-share-mount.sh`: verify no longer runs the readiness probe (that's its own node now). It reports Keychain + LaunchAgent state and whether the share is currently mounted. Apply still re-runs the live readiness gate immediately before reading credentials.
-- `wireguard-client-tunnel.sh`: verify checks the root-owned config's owner/mode, its non-secret settings sidecar and the boot LaunchDaemon, never the key. Handshake, route and TCP 445 are the `check:wireguard.smb-path` node. `wireguard-endpoint-switch.sh` installs the switch daemon. See [WireGuard tunnel and endpoint switching](wireguard-endpoint-switching.md).
+- `wireguard-client-tunnel.sh`: verify checks the root-owned config's owner/mode, its non-secret settings sidecar and the boot LaunchDaemon, never the key. Handshake, route and TCP 445 are the `wireguard.smb-path` node. `wireguard-endpoint-switch.sh` installs the switch daemon. See [WireGuard tunnel and endpoint switching](wireguard-endpoint-switching.md).
 - `ssh-authorized-keys.sh`: verify checks the file and its permissions. It never reads 1Password, so it can't prove the file contains every vault key. That's why the node is `refresh_on_apply`: every `--apply` re-runs the idempotent merge.
 - Windows `profile-snippets.ps1` / `dispatch.ps1`: same contract. The snippet list is passed base64-encoded so Windows command-line quoting can't mangle it. The other Windows consumers follow the same contract; see [Windows target](windows-target.md).
 
@@ -100,10 +120,10 @@ configuremachine.ps1 -Profile ID (-DryRun | -Audit | -Apply | -List) [-Only ID,.
 ```
 
 - **`--dry-run`**: prints the pool in execution order with each node's prerequisites. It probes nothing, retrieves nothing and changes nothing.
-- **`--audit`**: probes every node and changes no machine state (the engine never calls `apply`). If 1Password is signed out it offers to test or skip that check; see below. It runs the live, non-mutating checks: WireGuard handshake, route and TCP 445, plus `op whoami` for the 1Password session. It never reads vault items or secrets. A node whose prerequisite isn't satisfied is still probed, so the report shows its real state, for example `BLOCKED by check:wireguard.smb-path; observed MISSING: no Keychain credential`. A node that is already in place reports CONVERGED even when an upstream readiness check is down.
-- **`--apply`**: walks the pool in order. Satisfied nodes are left alone, except `refresh_on_apply`. DRIFT, MANUAL and UNSUPPORTED nodes are reported, never forced. A node with an unsatisfied prerequisite is BLOCKED, so no mutation or secret retrieval happens. Otherwise the node is applied and then re-probed. One failure blocks only its transitive dependents; independent nodes still converge. Homebrew installs use `HOMEBREW_NO_INSTALL_UPGRADE=1` and `HOMEBREW_NO_AUTO_UPDATE=1`, so installing a missing package never upgrades anything else.
-- **`--only ID`**: limits the run to a node plus its dependency closure. Accepts `app:git`, `config:ssh.config`, a bare logical ID (`git`), or a snippet member ID (`zsh.example`).
-- **`--json`**: the same report as a document (`schema_version`, `mode`, `bundle`, `host`, `converged`, `summary`, `nodes[]` (each with `present`), `root_causes[]`, `warnings[]`, `manual_review[]` (each `id`, `detail`, `present`), `skipped[]` (each `id`, `detail`, `observed`), `unmanaged`). Schema version 2: `converged` no longer counts MANUAL items as failures. Schema version 3: nor checks an audit left untested (`nodes[].waived`, listed in `skipped[]`).
+- **`--audit`**: probes every node and changes no machine state (the engine never calls `apply`). If 1Password is signed out it offers to test or skip that check; see below. It runs live, non-mutating WireGuard handshake, route, TCP 445 and `op whoami` checks, never vault reads. A blocked node is still probed, for example `BLOCKED by wireguard.smb-path; observed MISSING: no Keychain credential`. Already-present state may be CONVERGED even when upstream readiness is down. Eligible file DRIFT says apply will offer replacement; audit never offers it.
+- **`--apply`**: walks the pool in order. Satisfied nodes are left alone except `refresh_on_apply`. MANUAL and UNSUPPORTED are never forced; FAILED packages are not reinstalled (`reapply_on_failed: false`). Eligible DRIFT files may offer backup-and-replace, never without consent. Blockers prevent mutations and secret access. Applied nodes are probed again; independent nodes continue after failures. Homebrew uses `HOMEBREW_NO_INSTALL_UPGRADE=1` and `HOMEBREW_NO_AUTO_UPDATE=1`.
+- **`--only ID`**: limits to an exact catalog ID (`package.git`, `ssh.config`, `zsh.example`) plus its dependency closure. There are no prefix shortcuts or snippet-group aliases.
+- **`--json`**: report schema **4** replaces `nodes[].type` with `kind`; IDs and all dependency/blocker references use bare catalog IDs. It retains mode, bundle/host facts, convergence, summary, nodes, root causes, warnings, manual review, skipped and unmanaged lists. Historical schema 2 moved MANUAL items to review; schema 3 exempted audit-waived checks from convergence failures. Prompts go to stderr, never JSON stdout.
 - **Exit codes**: 0 = converged (or dry run/list), also when MANUAL items remain for manual review or an audit skipped the 1Password check. 4 = not converged. 2 = usage error.
 
 Removed flags fail with a pointer to their replacement: `--verify`/`--verify-applications` → `--audit`, `--apply-configurations`/`--install-applications` → `--apply`, `--module` → `--only`, `--list-apps`/`--list-modules` → `--list`.
@@ -112,7 +132,12 @@ The text report contains: a header (profile, bundle version, revision and build 
 
 ## Interactive and elevated nodes
 
-`config:wireguard.talos-tunnel` (enrollment or migration walkthrough, one `sudo` per install/launchctl operation), `config:wireguard.endpoint-switch` (`sudo` to install the daemon; UAC on Windows) and `check:onepassword.session` (`op signin`: the desktop app's approval prompt locally, the account password over SSH; see below) are marked `interactive`. `--non-interactive` reports them SKIPPED. On Windows, every item that needs administrator rights prompts through UAC at the desktop. The runner never runs as root. Elevation stays inside the single operation that needs it.
+`wireguard.talos-tunnel` (enrollment walkthrough, per-operation sudo/UAC),
+`wireguard.endpoint-switch` (daemon installation), `onepassword.session`
+(`op signin`) and Windows Chocolatey packages have `interactive` traits.
+When needed, `--non-interactive` reports them SKIPPED, never prompts.
+The runner never runs wholesale as root/administrator. Elevation remains
+inside individual operations.
 
 ### 1Password over SSH
 
@@ -128,7 +153,7 @@ In manual mode:
 - Every `op` call the runner starts gets `OP_BIOMETRIC_UNLOCK_ENABLED=false` (child processes only, never the operator's shell), so `op` doesn't try the unreachable app.
 - The probe (read-only, audit-safe) runs `op account list --format json`, then `op whoami`. Neither reads vault items. With no account configured it reports MISSING and prints the `op account add …` command to run **once by hand**; the runner never adds an account, because that is a lasting change to `~/.config/op`.
 - `--apply` runs `op signin` with stdin and stderr on the terminal (the password prompt) and only stdout captured. Apart from comments it accepts exactly one `export OP_SESSION_<id>="<token>"` line; anything else is MISSING "1Password sign-in did not return a session", and the output is discarded, never echoed.
-- The token lives **in adapter memory only**. It is never put in argv, written to disk, logged, or placed in a detail or the report. It is passed through the environment to the `op` checks and to consumers of the 1Password-backed kinds (`OP_KINDS` in the macOS adapter, kept equal to the builder's `SECRET_BACKED_KINDS` by a test); other consumers get nothing.
+- The token lives **in adapter memory only**, never argv, disk, logs or reports. The runner's own `op` checks receive it. A configuration consumer receives it only if its node **directly** depends on `onepassword.session`, never because of its kind or a transitive edge. `OP_KINDS` and `SECRET_BACKED_KINDS` are removed. Secret readers explicitly require the session, which requires `package.onepassword-cli`, which requires `package.onepassword`.
 - At the end of every `--audit`/`--apply` (in a `finally`, so also on Ctrl-C) the CLI calls `Adapter.finish()`. The macOS adapter runs `op signout` with the session and forgets it, so the token is useless after the run instead of living for its ~30-minute idle timeout.
 
 Accepted risks: a password session can reach every vault in the account, not only `MachineConfigs`; same-user processes can read the token from the three consumers' environments while they run; the master password is typed over SSH. A read-only MachineConfigs service account would remove the first risk and is tracked as a separate decision. If the account requires a hardware security key, CLI password sign-in may not work: use Screen Sharing and the app mode instead.
@@ -148,11 +173,27 @@ Accepted risks: a password session can reach every vault in the account, not onl
 | `--non-interactive`, or stdin/stderr is not a terminal | SKIPPED, "not tested (no prompt possible)" | yes |
 | `op` is missing, or `MCFG_OP_SIGNIN` is invalid | BLOCKED / FAILED, no prompt | no |
 
-- The rule applies to `interactive` readiness checks that probe MISSING with no blockers. `onepassword-session` is the only one today.
+- The rule uses `live_testable` for a MISSING node without blockers, not a readiness-type test. `onepassword-session` is the only such kind today.
 - The test is the same sign-in `--apply` uses, followed by a new probe. It reads no vault items. A password session is signed out by `finish()`; in app mode the 1Password app keeps its own authorization.
 - Skipping never hides a dependent. A missing `ssh.authorized_keys` is reported as MISSING, and the run is not converged.
 - The prompt is written to stderr, so it adds nothing to `--json` output.
 - `--apply` is unchanged.
+
+### Managed-file updates and local edits
+
+Snippet files and SSH fragments record hashes of installed bytes. Unedited
+but outdated files are MISSING and apply backs them up and updates silently.
+Locally edited or different unknown-origin files are DRIFT. Only
+`replace_on_drift` nodes may offer the default-no stderr prompt during apply:
+
+> `<id>` was edited on this machine. Replace it with the bundle's version? The current file is backed up first. [y/N]
+
+Yes invokes consumer `replace`, then probes again and reports the backup.
+No, Enter or EOF keeps DRIFT (“kept local edits (declined)”).
+Audit never offers replacement; non-interactive/non-terminal runs never
+replace. Startup-hook and SSH Include blocks in user-owned files, symlinks
+and unsafe destinations remain manual-review DRIFT even with consent.
+See [Managed-file updates](managed-file-updates.md) for adoption and backups.
 
 ## Remote Login (`ssh.remote-login`)
 
@@ -189,16 +230,17 @@ Kind `pinned-apps` sets the exact, ordered app list of the macOS Dock, and the t
 
 ## Unsupported / manual / not yet verified
 
-- Linux package provider: apt is probe-only, and there's no unmanaged inventory.
+- Linux APT is probe-only and has no unmanaged inventory. Homebrew formula
+  support uses the existing Homebrew provider when available.
 - Windows: nothing has been applied on a real target yet. The list is in [Windows target](windows-target.md#needs-validation-on-the-vm).
-- `app:xcode` is never installed by scripts (App Store / developer download). It is CONVERGED when `/Applications/Xcode.app` is found and MANUAL otherwise.
+- `package.xcode` is never installed by scripts (App Store / developer download). It is CONVERGED when `/Applications/Xcode.app` with Info.plist is found and MANUAL otherwise.
 - **Needs validation on Mack**: the audit's 1Password test-or-skip prompt over SSH and locally, whether `op whoami` reports a session reliably under desktop-app integration, and the WireGuard handshake/route readiness path (still the verification spike noted in `application-dependencies-and-verification.md`).
 - The Mack identity gate in `platforms/macos/configuremachine.sh` is still specific to the Mack profile.
 
 ## Tests
 
 `distpy/tests/test_runner.py` covers:
-- Engine: audit never applies; BLOCKED propagates transitively while independent nodes converge; DRIFT is never applied; converged nodes are skipped unless `refresh_on_apply`; `--non-interactive`; an installed-but-unchecked MANUAL item gates open and leaves the run converged with a manual-review entry, while an absent manual install blocks its dependents (so the run is not converged); probe exceptions become FAILED.
+- Engine: audit never applies; BLOCKED propagates while independent nodes continue; DRIFT replacement requires both a trait and consent; converged nodes are skipped unless `refresh_on_apply`; `--non-interactive`; installed-but-unchecked MANUAL gates open while absent manual prerequisites block; probe exceptions become FAILED.
 - Audit test-or-skip: every row of its table, the prompt, clean JSON, sign-out after a test, and no token in argv or reports.
 - Plan slicing and ordering validation; the CLI (removed flags, one mode only, profile match, exit codes, JSON document, report sections).
 - Homebrew install never upgrades and checks availability first; the verification allowlist; unmanaged inventory.
@@ -212,6 +254,7 @@ Kind `pinned-apps` sets the exact, ordered app list of the macOS Dock, and the t
 
 | Date | OS | Ran | Result |
 |---|---|---|---|
+| 2026-12-13 | Windows 11 build 26200, Python 3.13 build venv, PowerShell 5.1; WSL/Linux for shared Unix consumers | Runner/build/provider/consumer suites, validator, all-profile archive builds and isolated JSON dry-runs; Python 3.9 syntax, Bash syntax and PowerShell parser checks | See [migration integration record](package-kind-migration.md#test-record). Native target deployment was not run |
 | 2026-12-10 | Windows 11 build 26200 (build PC, unelevated) | Program-file check: full suite, validator, Python 3.9 syntax; read-only `winvm` audit of this PC from a trial bundle in a temporary folder | 209 tests OK (1 skipped); validator PASS; the 8 installed apps that now have only a file check were found (Arduino IDE, Docker, .NET 8, Firefox, MiKTeX, Strawberry Perl, Unity Hub, VS Build Tools). The audit showed that Wireshark's old `tshark` command fails because it isn't on PATH, so it uses a file too. Not yet run on Mack or the VM |
 | 2026-12-10 | Windows 11 build 26200 (build PC, unelevated, PowerShell 5.1) | Windows providers, adapter and consumers; 1Password session code shared with macOS: see [Windows target](windows-target.md#test-record) | 197 tests OK (1 skipped); validator PASS |
 | 2026-12-10 | macOS (Mack) | `--apply` and `--audit` run by the operator: 19 CONVERGED, 3 MANUAL, with only the signed-out 1Password check open. After the test-or-skip change the operator reports it "works well"; no output was recorded | Works (operator report) |
@@ -229,4 +272,10 @@ Kind `pinned-apps` sets the exact, ordered app list of the macOS Dock, and the t
 | 2026-12-09 | macOS (Mack), bundle v0.1.10 over SSH | `--apply`: password sign-in prompt, CONVERGED "password session for this run"; `ssh.authorized_keys` applied from the vault in the same run | 1Password over SSH works |
 | — | macOS (Mack) | **Not yet run:** a reboot test of the tunnel, SSH and the share | — |
 
-The macOS-only consumers (`ssh-config.sh`, `ssh-authorized-keys.sh`, `smb-share-mount.sh`, `wireguard-*.sh`) use BSD `stat` and macOS tooling, so they were only syntax-checked (`bash -n`) on Windows.
+Native macOS tooling and authorization still require validation on Mack.
+Off-target testing is no longer limited to syntax checks: the migration ran
+the real SSH fragment and shared snippet consumers under WSL/Linux with
+isolated homes, and exercised Darwin dispatch with fake OS tools. Existing
+WireGuard tests likewise use fake macOS tools. Those executions do not
+establish native macOS, live vault, tunnel or mount behavior; historical
+rows above retain their original scope.

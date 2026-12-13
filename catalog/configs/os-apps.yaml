@@ -1,0 +1,22 @@
+# Windows values: Get-StartApps on Windows 11 build 26200, 2026-12-10;
+# confirm on the VM. macOS system bundle paths are verified by the os-app consumer.
+# Finder remains absent on macOS: it cannot be moved in the Dock.
+configurations:
+  os.file-explorer:
+    windows:
+      kind: os-app
+      launch: aumid@Microsoft.Windows.Explorer
+  os.system-settings:
+    macos:
+      kind: os-app
+      launch: app@/System/Applications/System Settings.app
+    windows:
+      kind: os-app
+      launch: aumid@windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel
+  os.terminal:
+    macos:
+      kind: os-app
+      launch: app@/System/Applications/Utilities/Terminal.app
+    windows:
+      kind: os-app
+      launch: aumid@Microsoft.WindowsTerminal_8wekyb3d8bbwe!App

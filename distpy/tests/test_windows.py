@@ -12,7 +12,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 
@@ -21,9 +21,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "platforms" / "shar
 
 import build  # noqa: E402
 from build import ROOT  # noqa: E402
-from runner import process  # noqa: E402
-from runner.model import CONVERGED, FAILED, MISSING, WARNING, Result  # noqa: E402
-from runner.onepassword import OP_KINDS, WINDOWS_SESSION_LINE  # noqa: E402
+from runner import engine, process  # noqa: E402
+from runner.model import CONVERGED, FAILED, MISSING, SKIPPED, WARNING, Result  # noqa: E402
+from runner.onepassword import WINDOWS_SESSION_LINE  # noqa: E402
 from runner.providers import (  # noqa: E402
     ChocolateyProvider, WingetProvider, program_files, run_verification, verification_argv,
 )
@@ -38,24 +38,24 @@ def winvm_plan():
 def profile_plan(name, **changes):
     profile = json.loads((ROOT / "profiles" / f"{name}.json").read_text(encoding="utf-8"))
     profile.update(changes)
-    app_ids, config_ids, configs, app_sources, config_sources = (
+    config_ids, configs, config_sources = (
         build.resolve_machine_selections_with_sources(profile))
     return build.build_execution_plan(
-        name, "windows", app_ids, config_ids, configs, build.load_application_catalog()[0],
-        build.load_verification_catalog(), app_sources, config_sources)
+        name, "windows", config_ids, configs, config_sources)
 
 
 class PlanTests(unittest.TestCase):
     def test_mini_installs_its_tested_features_and_only_what_they_need(self):
         nodes = profile_plan("mini")["nodes"]
-        self.assertEqual([n["id"] for n in nodes], [
-            "app:onepassword", "app:onepassword-cli", "check:onepassword.session",
-            "check:powershell.execution-policy", "config:powershell-profile-snippets",
-            "config:ssh.remote-login", "config:power.remote-shutdown"])
-        snippets = next(n for n in nodes if n["id"] == "config:powershell-profile-snippets")
+        self.assertEqual({n["id"] for n in nodes}, {
+            "package.onepassword", "package.onepassword-cli", "onepassword.session",
+            "powershell.execution-policy", "shell.powershell-loader",
+            "powershell.terminal-tab-identity-table", "powershell.terminal-tab-identity",
+            "ssh.remote-login", "power.remote-shutdown"})
+        snippets = next(n for n in nodes if n["kind"] == "powershell-profile-loader")
         self.assertEqual([m["id"] for m in snippets["members"]], [
             "powershell.terminal-tab-identity-table", "powershell.terminal-tab-identity"])
-        node = nodes[-1]
+        node = next(n for n in nodes if n["id"] == "power.remote-shutdown")
         self.assertTrue(node["supported"] and node["interactive"] and node["refresh_on_apply"])
         # Talos's LAN address (seen by Ethan-Mini as the source) and its VPN address.
         self.assertEqual(node["args"], ["device-shutdown", "10.13.0.0/24,192.168.8.10,10.8.0.10", "MachineConfigs",
@@ -63,15 +63,17 @@ class PlanTests(unittest.TestCase):
 
     def test_desktop_installs_only_the_terminal_tab_identity_snippets(self):
         nodes = profile_plan("desktop")["nodes"]
-        self.assertEqual([n["id"] for n in nodes], [
-            "check:powershell.execution-policy", "config:powershell-profile-snippets"])
-        self.assertEqual([m["id"] for m in nodes[-1]["members"]], [
+        self.assertEqual({n["id"] for n in nodes}, {
+            "powershell.execution-policy", "shell.powershell-loader",
+            "powershell.terminal-tab-identity-table", "powershell.terminal-tab-identity"})
+        loader = next(n for n in nodes if n["kind"] == "powershell-profile-loader")
+        self.assertEqual([m["id"] for m in loader["members"]], [
             "powershell.terminal-tab-identity-table", "powershell.terminal-tab-identity"])
 
     def test_remote_shutdown_settings_are_validated(self):
         def args(**settings):
             plan = profile_plan("mini", configuration_settings={"power.remote-shutdown": settings})
-            return plan["nodes"][-1]["args"]
+            return next(n["args"] for n in plan["nodes"] if n["id"] == "power.remote-shutdown")
         self.assertEqual(args(allowed_from=["10.13.0.10", "10.13.0.12", "fd00::/8"])[1], "10.13.0.10,10.13.0.12,fd00::/8")
         for settings in ({"allowed_from": []}, {"allowed_from": ["10.13.0.1/24"]}, {"allowed_from": ["10"]},
                          {"allowed_from": "10.13.0.0/24"}, {"account": "attacker"}):
@@ -87,43 +89,42 @@ class PlanTests(unittest.TestCase):
         nodes = winvm_plan()["nodes"]
         self.assertEqual([n["id"] for n in nodes if n.get("supported") is False], [])
         mack = json.loads((ROOT / "profiles/mack.json").read_text(encoding="utf-8"))
-        _, mack_configs, *_ = build.resolve_machine_selections_with_sources(mack)
+        mack_configs, *_ = build.resolve_machine_selections_with_sources(mack)
         # Bash and Zsh snippets are the only Mack items without a Windows form.
-        missing = set(mack_configs) - {n["name"] for n in nodes} - {"bash.example", "zsh.example"}
+        missing = set(mack_configs) - {n["name"] for n in nodes} - {
+            "bash.example", "zsh.example", "shell.bash-loader", "shell.zsh-loader",
+            "filevault.unattended-boot", "package.wireguard-tools", "package.xcode"}
         self.assertEqual(missing, set())
 
     def test_every_winvm_app_has_a_check_the_runner_accepts(self):
         # A cataloged command outside the allowlist silently means "verify manually".
-        unchecked = [node["name"] for node in winvm_plan()["nodes"] if node["type"] == "application"
-                     and not program_files(node["verification"]) and not verification_argv(node["verification"])[0]]
-        self.assertLessEqual(set(unchecked), {"wsl-ubuntu"})
+        unchecked = [node["name"] for node in winvm_plan()["nodes"] if node["kind"] == "package"
+                     and not program_files(node.get("verify")) and not verification_argv(node.get("verify"))[0]]
+        self.assertLessEqual(set(unchecked), {"package.wsl-ubuntu"})
 
     def test_apps_bring_the_configurations_they_need(self):
-        profile = {"identity": {"operating_system": "windows"}, "application_includes": ["docker-desktop"]}
-        apps, configs, definitions, app_sources, sources = build.resolve_machine_selections_with_sources(profile)
-        self.assertEqual((apps, configs), (["docker-desktop"], ["windows.wsl"]))
-        self.assertEqual(sources["windows.wsl"], ["application docker-desktop"])
-        plan = build.build_execution_plan("t", "windows", apps, configs, definitions,
-                                          build.load_application_catalog()[0], {}, app_sources, sources)
-        self.assertEqual([node["id"] for node in plan["nodes"]], ["config:windows.wsl", "app:docker-desktop"])
-        self.assertEqual(plan["nodes"][1]["depends_on"], ["config:windows.wsl"])
+        profile = {"identity": {"operating_system": "windows"}, "configuration_includes": ["package.docker-desktop"]}
+        configs, definitions, sources = build.resolve_machine_selections_with_sources(profile)
+        self.assertEqual(set(configs), {"package.docker-desktop", "windows.wsl"})
+        plan = build.build_execution_plan("t", "windows", configs, definitions, sources)
+        self.assertEqual([node["id"] for node in plan["nodes"]], ["windows.wsl", "package.docker-desktop"])
+        self.assertEqual(plan["nodes"][1]["depends_on"], ["windows.wsl"])
         with self.assertRaisesRegex(ValueError, "explicitly excluded"):
             build.resolve_machine_selections_with_sources({**profile, "configuration_excludes": ["windows.wsl"]})
-        _, macos, *_ = build.resolve_machine_selections_with_sources(
-            {"identity": {"operating_system": "macos"}, "application_includes": ["docker-desktop"]})
-        self.assertEqual(macos, [])
+        macos, *_ = build.resolve_machine_selections_with_sources(
+            {"identity": {"operating_system": "macos"}, "configuration_includes": ["package.docker-desktop"]})
+        self.assertEqual(macos, ["package.docker-desktop"])
 
     def test_a_configuration_pulled_in_by_an_app_brings_its_own_apps(self):
-        applications = {
-            "a": {"windows": "winget@A", "requires_configurations": {"windows": ["c"]}},
-            "b": {"windows": "winget@B"},
+        configs = {
+            "package.a": {"windows": {"kind": "package", "provider": "winget", "package": "A", "requires": ["test.c"]}},
+            "package.b": {"windows": {"kind": "package", "provider": "winget", "package": "B"}},
+            "test.c": {"windows": {"kind": "wsl", "requires": ["package.b"]}},
         }
-        configs = {"c": {"windows": {"kind": "wsl", "requires": {"applications": ["b"]}}}}
-        with patch.object(build, "load_application_catalog", return_value=(applications, {})), \
-                patch.object(build, "load_configuration_catalogs", return_value=(configs, {})):
-            apps, config_ids, *_ = build.resolve_machine_selections_with_sources(
-                {"identity": {"operating_system": "windows"}, "application_includes": ["a"]})
-        self.assertEqual((apps, config_ids), (["a", "b"], ["c"]))
+        with patch.object(build, "load_configuration_catalogs", return_value=(configs, {})):
+            config_ids, *_ = build.resolve_machine_selections_with_sources(
+                {"identity": {"operating_system": "windows"}, "configuration_includes": ["package.a"]})
+        self.assertEqual(set(config_ids), {"package.a", "package.b", "test.c"})
 
     def test_onedrive_removal_has_no_prerequisites(self):
         node = next(n for n in winvm_plan()["nodes"] if n.get("kind") == "strip-onedrive")
@@ -131,21 +132,25 @@ class PlanTests(unittest.TestCase):
         self.assertEqual((node["interactive"], node["elevation"]), (True, "uac-per-operation"))
 
     def test_chocolatey_packages_bring_their_manager(self):
-        profile = {"identity": {"operating_system": "windows"}, "application_includes": ["rustdesk"]}
+        profile = {"identity": {"operating_system": "windows"}, "configuration_includes": ["package.rustdesk"]}
         apps, *_ = build.resolve_machine_selections_with_sources(profile)
-        self.assertEqual(apps, ["chocolatey", "rustdesk"])
-        rustdesk = next(n for n in winvm_plan()["nodes"] if n["id"] == "app:rustdesk")
-        self.assertEqual(rustdesk["depends_on"], ["app:chocolatey"])
+        self.assertEqual(set(apps), {"package.chocolatey", "package.rustdesk"})
+        rustdesk = next(n for n in winvm_plan()["nodes"] if n["id"] == "package.rustdesk")
+        self.assertEqual(rustdesk["depends_on"], ["package.chocolatey"])
+        self.assertTrue(rustdesk["interactive"])
+        self.assertEqual(rustdesk["elevation"], "uac-per-operation")
         with self.assertRaisesRegex(ValueError, "explicitly excluded"):
-            build.resolve_machine_selections_with_sources({**profile, "application_excludes": ["chocolatey"]})
+            build.resolve_machine_selections_with_sources({**profile, "configuration_excludes": ["package.chocolatey"]})
         macos, *_ = build.resolve_machine_selections_with_sources(
-            {"identity": {"operating_system": "macos"}, "application_includes": ["rustdesk"]})
-        self.assertEqual(macos, ["rustdesk"])
+            {"identity": {"operating_system": "macos"}, "configuration_includes": ["package.rustdesk"]})
+        self.assertEqual(macos, ["package.rustdesk"])
 
     def test_authorized_keys_never_turn_on_the_ssh_server(self):
         profile = {"identity": {"operating_system": "windows"}, "configuration_includes": ["ssh.authorized_keys"]}
-        _, configs, *_ = build.resolve_machine_selections_with_sources(profile)
-        self.assertEqual(configs, ["ssh.authorized_keys"])
+        configs, *_ = build.resolve_machine_selections_with_sources(profile)
+        self.assertIn("ssh.authorized_keys", configs)
+        self.assertNotIn("ssh.remote-login", configs)
+        self.assertIn("onepassword.session", configs)
 
 
 LIST_OUTPUT = ("Name   Id      Version  Available\n-------------------------------\n"
@@ -175,7 +180,7 @@ class ProviderTests(unittest.TestCase):
 
     def test_winget_installs_without_upgrading(self):
         provider = self.winget()
-        with redirect_stdout(io.StringIO()):
+        with redirect_stderr(io.StringIO()):
             self.assertEqual(provider.install("winget-msstore", "9NX").status, CONVERGED)
         argv = self.calls[0]
         self.assertIn("--no-upgrade", argv)
@@ -188,7 +193,7 @@ class ProviderTests(unittest.TestCase):
             (-1978334964, FAILED, "cancelled"), (0x8A150056, FAILED, "refuses to run elevated"),
             (1603, FAILED, "0x00000643"),
         ):
-            with self.subTest(code=code), redirect_stdout(io.StringIO()):
+            with self.subTest(code=code), redirect_stderr(io.StringIO()):
                 result = self.winget(code=code).install("winget", "Git.Git")
                 self.assertEqual(result.status, status)
                 self.assertIn(text, result.detail)
@@ -222,7 +227,7 @@ class ProviderTests(unittest.TestCase):
             ("winget upgrade --all", False), ("py -c print --version", False), ("py -3.13 evil.py", False),
         ):
             with self.subTest(command=command):
-                argv, _ = verification_argv({"status": "verified", "command": command})
+                argv, _ = verification_argv({"command": command})
                 self.assertEqual(argv is not None, allowed)
 
     @windows_only
@@ -230,7 +235,7 @@ class ProviderTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "mcfgtool.cmd").write_text("@echo 1.2.3\n")
             with patch.dict(os.environ, {"PATH": folder + os.pathsep + os.environ["PATH"]}):
-                self.assertEqual(run_verification({"status": "verified", "command": "mcfgtool --version"}),
+                self.assertEqual(run_verification({"command": "mcfgtool --version"}),
                                  (True, "1.2.3"))
 
 
@@ -250,7 +255,8 @@ class AdapterTests(unittest.TestCase):
 
     def test_every_configuration_maps_to_parameters_its_script_declares(self):
         for node in winvm_plan()["nodes"] + profile_plan("mini")["nodes"] + profile_plan("desktop")["nodes"]:
-            if node["type"] != "configuration":
+            if node["kind"] not in self.module.CONSUMERS and node["kind"] not in {
+                    "powershell-profile-snippet", "powershell-profile-loader"}:
                 continue
             for mode in ("verify", "apply"):
                 argv = self.adapter._argv(mode, node)
@@ -263,12 +269,13 @@ class AdapterTests(unittest.TestCase):
                 self.assertEqual("-NonInteractive" not in argv,
                                  mode == "apply" and node["interactive"], node["id"])
 
-    def test_only_secret_backed_kinds_receive_the_session(self):
+    def test_only_direct_session_edges_receive_the_session(self):
         self.adapter._op_env = {"OP_SESSION_x": "t"}
-        kinds = {node["kind"] for node in winvm_plan()["nodes"] if node["type"] == "configuration"}
-        kinds |= OP_KINDS  # some secret-backed kinds (remote-shutdown) are not in the winvm plan
-        receiving = {kind for kind in kinds if "OP_SESSION_x" in (self.adapter._consumer_env({"kind": kind}) or {})}
-        self.assertEqual(receiving, OP_KINDS)
+        for kind in ("unknown-kind", "ssh-authorized-keys", "package"):
+            self.assertIsNone(self.adapter._consumer_env({"kind": kind}))
+            self.assertEqual(self.adapter._consumer_env(
+                {"kind": kind, "depends_on": ["onepassword.session"]})["OP_SESSION_x"], "t")
+            self.assertIsNone(self.adapter._consumer_env({"kind": kind, "depends_on": ["ssh.authorized_keys"]}))
 
     def test_signin_line_forms(self):
         for line in ('$env:OP_SESSION_abc = "tok-1_2"', 'export OP_SESSION_abc="tok-1_2"',
@@ -295,7 +302,57 @@ class AdapterTests(unittest.TestCase):
 
     def test_execution_policy_only_warns(self):
         with patch.object(process, "consumer_probe", return_value=Result(MISSING, "Restricted")):
-            self.assertEqual(self.adapter.probe_readiness({"check": "execution-policy"}).status, WARNING)
+            self.assertEqual(self.adapter.probe_readiness({"kind": "execution-policy"}).status, WARNING)
+
+    def test_path_refresh_is_scoped_to_package_handlers(self):
+        package = {"id": "package.git", "name": "package.git", "kind": "package",
+                   "provider": "winget", "package": "Git.Git"}
+        with patch.object(self.adapter, "refresh_path") as refresh, \
+                patch("runner.providers.probe_application", return_value=Result(MISSING)), \
+                patch("runner.providers.apply_application", return_value=Result(CONVERGED)):
+            self.adapter.probe(package)
+            self.adapter.apply(package)
+            self.assertEqual(refresh.call_count, 2)
+            self.adapter.probe({"id": "other.item", "kind": "unknown-kind"})
+            self.assertEqual(refresh.call_count, 2)
+
+    def test_chocolatey_is_skipped_non_interactively(self):
+        package = {"id": "package.rustdesk", "name": "package.rustdesk", "kind": "package",
+                   "provider": "chocolatey", "package": "rustdesk", "interactive": True}
+        with patch.object(self.adapter, "refresh_path"), \
+                patch("runner.providers.probe_application", return_value=Result(MISSING, "absent")), \
+                patch("runner.providers.apply_application") as install:
+            result = engine.apply([package], self.adapter, interactive=False)[0]
+        self.assertEqual(result.status, SKIPPED)
+        install.assert_not_called()
+
+    def test_os_app_probes_are_read_only_and_have_no_apply(self):
+        node = {"kind": "os-app", "launch": "aumid@Example.Terminal"}
+        for output, status in (("Example.Terminal\n", CONVERGED), ("Other.App\n", FAILED)):
+            with self.subTest(output=output), patch.object(process, "capture", return_value=(0, output, "")) as capture:
+                self.assertEqual(self.adapter.probe(node).status, status)
+                self.assertIn("Get-StartApps", capture.call_args.args[0][-1])
+                self.assertIsNone(self.adapter.apply(node))
+        with tempfile.TemporaryDirectory() as folder:
+            link = Path(folder) / "Terminal.lnk"
+            link.write_text("")
+            node["launch"] = f"link@{link}"
+            self.assertEqual(self.adapter.probe(node).status, CONVERGED)
+            link.unlink()
+            self.assertEqual(self.adapter.probe(node).status, FAILED)
+
+    def test_snippet_loader_and_replace_invocations(self):
+        snippet = {"kind": "powershell-profile-snippet", "name": "powershell.example",
+                   "args": ["config/example.ps1", "10"]}
+        argv = self.adapter._argv("replace", snippet)
+        self.assertEqual(argv[argv.index("-Mode") + 1], "replace")
+        self.assertEqual(argv[argv.index("-ConfigId") + 1], "powershell.example")
+        self.assertEqual(argv[argv.index("-Source") + 1], str(ROOT / "config/example.ps1"))
+        loader = {"kind": "powershell-profile-loader", "name": "shell.powershell-loader",
+                  "members": [{"id": "powershell.example", "source": "config/example.ps1", "order": 10}]}
+        argv = self.adapter._argv("verify", loader)
+        self.assertIn("-SnippetsBase64", argv)
+        self.assertNotIn("-Source", argv)
 
 
 class DeliveryTests(unittest.TestCase):

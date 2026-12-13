@@ -36,20 +36,7 @@ def plan_only(nodes: Sequence[dict]) -> List[NodeReport]:
         if node.get("supported") is False:
             reports.append(NodeReport(node, UNSUPPORTED, node.get("detail", "")))
             continue
-        target = node.get("target")
-        if node["type"] == "application":
-            if not target:
-                reports.append(NodeReport(node, UNSUPPORTED, "no target is cataloged for this platform"))
-                continue
-            if isinstance(target, str) and target.startswith("https://"):
-                reports.append(NodeReport(node, MANUAL, f"manual installation: {target}"))
-                continue
-            detail = target
-        elif node["type"] == "configuration":
-            members = ", ".join(member["id"] for member in node.get("members", []))
-            detail = f"{node.get('kind')}" + (f" [{members}]" if members else "")
-        else:
-            detail = f"readiness {node.get('check')}"
+        detail = node.get("detail", "")
         flags = []
         if node.get("advisory"):
             flags.append("advisory")
@@ -100,10 +87,12 @@ def audit(nodes: Sequence[dict], adapter, log: Optional[Log] = None,
         else:
             result = _safe_probe(adapter, node)
             blockers = _blockers(node, reports)
-            if (node["type"] == "readiness" and node.get("interactive")
+            if (node.get("live_testable")
                     and result.status == MISSING and not blockers):
                 report = _test_or_skip(node, adapter, result, ask)
             elif result.status in SATISFIED or not blockers or result.status in (UNSUPPORTED, MANUAL):
+                if result.status == DRIFT and node.get("replace_on_drift"):
+                    result = Result(DRIFT, result.detail + "; --apply will offer to replace")
                 report = NodeReport(node, result.status, result.detail, present=result.present)
             else:
                 report = NodeReport(
@@ -116,12 +105,12 @@ def audit(nodes: Sequence[dict], adapter, log: Optional[Log] = None,
 
 
 def apply(nodes: Sequence[dict], adapter, interactive: bool = True,
-          log: Optional[Log] = None) -> List[NodeReport]:
+          log: Optional[Log] = None, ask: Optional[Ask] = None) -> List[NodeReport]:
     """Converge as much of the pool as dependencies allow."""
     reports: Dict[str, NodeReport] = {}
     ordered: List[NodeReport] = []
     for node in nodes:
-        report = _apply_one(node, adapter, reports, interactive, log)
+        report = _apply_one(node, adapter, reports, interactive, log, ask)
         reports[node["id"]] = report
         ordered.append(report)
     return ordered
@@ -132,7 +121,7 @@ def interactive_ok(node: dict, interactive: bool) -> bool:
 
 
 def _apply_one(node: dict, adapter, reports: Dict[str, NodeReport],
-               interactive: bool, log: Optional[Log]) -> NodeReport:
+               interactive: bool, log: Optional[Log], ask: Optional[Ask] = None) -> NodeReport:
     if node.get("supported") is False:
         return NodeReport(node, UNSUPPORTED, node.get("detail", ""), action="none")
     before = _safe_probe(adapter, node)
@@ -145,8 +134,25 @@ def _apply_one(node: dict, adapter, reports: Dict[str, NodeReport],
         return NodeReport(node, before.status, before.detail, action="advisory; never changed")
     if before.status in SATISFIED and not refresh:
         return NodeReport(node, before.status, before.detail, action="already in place")
+    if (before.status == DRIFT and node.get("replace_on_drift") and not blockers):
+        if not interactive or ask is None:
+            return NodeReport(node, DRIFT, before.detail, action="kept local edits (no prompt possible)")
+        if not ask(node, before):
+            return NodeReport(node, DRIFT, "kept local edits (declined)", action="kept local edits (declined)")
+        try:
+            outcome = adapter.replace(node)
+        except Exception as error:
+            return NodeReport(node, FAILED, f"replace error: {error}", action="attempted")
+        if outcome is None:
+            return NodeReport(node, DRIFT, before.detail, action="refused: review manually")
+        if outcome.status != CONVERGED:
+            return NodeReport(node, outcome.status, outcome.detail, action="replacement refused")
+        after = _safe_probe(adapter, node)
+        return NodeReport(node, after.status if after.status != MISSING else FAILED,
+                          "; ".join(filter(None, [after.detail, outcome.detail])),
+                          action="backed up and replaced", present=after.present)
     if before.status in (UNSUPPORTED, MANUAL, DRIFT) or (
-        before.status == FAILED and node.get("type") == "application"
+        before.status == FAILED and node.get("reapply_on_failed") is False and not blockers
     ):
         if before.status == DRIFT:
             action = "refused: review manually"

@@ -56,7 +56,7 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--list", dest="mode", action="store_const", const="list",
                       help="List node IDs in execution order.")
     parser.add_argument("--only", action="append", default=[], metavar="ID",
-                        help="Limit to a node (app:git, config:ssh.config, or a bare ID) "
+                        help="Limit to a catalog ID (package.git or ssh.config) "
                              "plus its dependencies. Repeatable.")
     parser.add_argument("--json", action="store_true", help="Print the report as JSON.")
     parser.add_argument("--non-interactive", action="store_true",
@@ -118,6 +118,22 @@ def audit_prompt(err):
     return ask
 
 
+def replace_prompt(err):
+    """Destructive replacement is opt-in and only offered at a terminal."""
+    if not all(stream is not None and stream.isatty() for stream in (sys.stdin, err)):
+        return None
+
+    def ask(node: dict, result) -> bool:
+        print(f"{node['id']} was edited on this machine. Replace it with the bundle's version? "
+              "The current file is backed up first. [y/N] ", end="", file=err, flush=True)
+        answer = sys.stdin.readline()
+        if not answer:
+            print("", file=err)
+        return answer.strip().lower() in ("y", "yes")
+
+    return ask
+
+
 def main(argv: Optional[List[str]] = None, adapter=None, out=None, err=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     out = out or sys.stdout
@@ -172,7 +188,8 @@ def main(argv: Optional[List[str]] = None, adapter=None, out=None, err=None) -> 
             facts = adapter.host_facts()
             unmanaged = adapter.unmanaged_inventory(plan["nodes"])
         else:
-            reports = engine.apply(nodes, adapter, interactive=not args.non_interactive, log=progress)
+            ask = None if args.non_interactive else replace_prompt(err)
+            reports = engine.apply(nodes, adapter, interactive=not args.non_interactive, log=progress, ask=ask)
             facts = adapter.host_facts()
             unmanaged = adapter.unmanaged_inventory(plan["nodes"])
     finally:

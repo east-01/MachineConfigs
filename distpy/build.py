@@ -20,6 +20,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import yaml
 from rich.console import Console
@@ -172,53 +173,7 @@ def choose_version(current: str) -> tuple[str, str | None]:
         CONSOLE.print("[red]Choose current, p, n, m, or v.[/]")
 
 
-def load_application_catalog() -> tuple[dict[str, Any], dict[str, list[str]]]:
-    app_root = ROOT / "catalog" / "apps"
-    applications: dict[str, Any] = {}
-    app_files = sorted(app_root.glob("*.yaml")) if app_root.exists() else []
-    if not app_files:
-        raise ValueError("catalog/apps/ must contain at least one YAML application catalog.")
-    for path in app_files:
-        catalog = load_yaml(path)
-        entries = catalog.get("applications")
-        if not isinstance(entries, dict):
-            raise ValueError(f"{path.relative_to(ROOT)} must have an applications mapping.")
-        duplicates = applications.keys() & entries.keys()
-        if duplicates:
-            raise ValueError(
-                f"Application IDs are defined more than once: {', '.join(sorted(duplicates))}"
-            )
-        applications.update(entries)
-    groups = load_yaml(ROOT / "catalog" / "application-groups.yaml")
-    if any(not isinstance(members, list) for members in groups.values()):
-        raise ValueError("Every application group must be a list of logical application IDs.")
-    return applications, groups
-
-
-def load_verification_catalog() -> dict[str, dict]:
-    document = load_yaml(ROOT / "catalog" / "verification.yaml")
-    entries = document.get("verification")
-    if not isinstance(entries, dict):
-        raise ValueError("catalog/verification.yaml must contain a verification mapping.")
-    return entries
-
-
-def application_configurations(platform: str | None, definition: dict) -> list[str]:
-    """Configurations an application needs on this OS (for example WSL for Docker)."""
-    required = definition.get("requires_configurations", {})
-    if not isinstance(required, dict) or not all(isinstance(ids, list) for ids in required.values()):
-        raise ValueError("requires_configurations must map an OS to a list of configuration IDs.")
-    return list(required.get(platform, []))
-
-
-EXECUTION_PLAN_SCHEMA_VERSION = 1
-SNIPPET_KINDS = {"bash-profile-snippet", "zsh-profile-snippet", "powershell-profile-snippet"}
-SECRET_BACKED_KINDS = {"ssh-authorized-keys", "smb-share-mount", "wireguard-client-tunnel", "remote-shutdown"}
-# Kinds with no payload file to copy into the bundle.
-NO_PAYLOAD_KINDS = SECRET_BACKED_KINDS | {
-    "readiness-check", "remote-login", "power-settings", "wireguard-endpoint-switch", "pinned-apps",
-    "strip-onedrive", "wsl",
-}
+EXECUTION_PLAN_SCHEMA_VERSION = 2
 PLATFORMS = ("macos", "windows", "linux")
 # Keys a profile's `configuration_settings` may override, per kind. Anything
 # else (kind, requires, 1Password references) stays catalog-owned.
@@ -231,12 +186,18 @@ OVERRIDABLE_SETTINGS: dict[str, set[str]] = {
     "pinned-apps": {"taskbar", "start_menu"},
     "remote-shutdown": {"allowed_from"},
 }
-# Package managers that are catalog applications themselves. A selected app
-# that installs through one gets it as a prerequisite.
-PROVIDER_APPLICATIONS = {"windows": {"chocolatey": "chocolatey"}}
+# Package providers are valid only on the operating systems listed here.
+PACKAGE_PROVIDERS = {
+    "macos": {"homebrew-formula", "homebrew-cask", "manual"},
+    "windows": {"winget", "winget-msstore", "chocolatey", "manual"},
+    "linux": {"apt", "homebrew-formula", "manual"},
+}
+PROVIDER_TRAITS = {
+    ("windows", "chocolatey"): {"interactive": True, "elevation": "uac-per-operation"},
+}
 # Where each OS can pin apps (`taskbar` is the Dock on macOS).
 PIN_SURFACES = {"macos": ("taskbar",), "windows": ("taskbar", "start_menu")}
-# Launch target formats in catalog/launch-targets.yaml.
+# Launch target formats on package and os-app OS blocks.
 LAUNCH_TARGET_PATTERNS = {
     "macos": re.compile(r"app@/(?:[^/\x00-\x1f]+/)*[^/\x00-\x1f]+\.app"),
     "windows": re.compile(r"aumid@[^\x00-\x20]+|link@(?:%[A-Za-z]+%|[A-Za-z]:)\\[^\x00-\x1f]+\.lnk"),
@@ -252,8 +213,8 @@ HOSTNAME_PATTERN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:
 # stays visible instead of being dropped.
 #   interactive:      the consumer prompts the operator
 #   elevation:        the consumer elevates individual operations itself
-#   refresh_on_apply: the desired content lives outside the bundle, so --apply
-#                     re-runs the idempotent consumer even when the probe passes
+#   refresh_on_apply: re-run the idempotent consumer even when the probe passes
+#                     (external content refresh or managed-file hash adoption)
 CONSUMERS: dict[tuple[str, str], dict] = {
     ("macos", "bash-profile-snippet"): {},
     ("macos", "zsh-profile-snippet"): {},
@@ -281,6 +242,27 @@ CONSUMERS: dict[tuple[str, str], dict] = {
     ("windows", "remote-shutdown"): {
         "interactive": True, "elevation": "uac-per-operation", "refresh_on_apply": True},
 }
+for _platform in PLATFORMS:
+    CONSUMERS[(_platform, "package")] = {"section": "Applications", "reapply_on_failed": False}
+for _platform in ("macos", "windows"):
+    CONSUMERS[(_platform, "os-app")] = {"section": "Applications", "reapply_on_failed": False}
+    for _kind in ("onepassword-session", "wireguard-path"):
+        CONSUMERS[(_platform, _kind)] = {
+            "section": "Readiness checks",
+            "interactive": _kind == "onepassword-session",
+            "live_testable": _kind == "onepassword-session",
+        }
+CONSUMERS[("macos", "filevault-unattended-boot")] = {"section": "Readiness checks"}
+CONSUMERS[("windows", "execution-policy")] = {"section": "Readiness checks"}
+for _platform, _shells in {
+    "macos": ("bash", "zsh"), "linux": ("bash",), "windows": ("powershell",),
+}.items():
+    for _shell in _shells:
+        CONSUMERS[(_platform, f"{_shell}-profile-loader")] = {}
+        CONSUMERS[(_platform, f"{_shell}-profile-snippet")].update(
+            replace_on_drift=True, refresh_on_apply=True)
+for _platform in ("macos", "windows"):
+    CONSUMERS[(_platform, "ssh-config")].update(replace_on_drift=True, refresh_on_apply=True)
 SUPPORTED_CONFIG_KINDS: dict[str, set[str]] = {}
 for (_platform, _kind) in CONSUMERS:
     SUPPORTED_CONFIG_KINDS.setdefault(_platform, set()).add(_kind)
@@ -290,26 +272,10 @@ POWER_SETTINGS = {
     "macos": {"sleep", "womp", "autorestart", "displaysleep", "disksleep", "powernap", "tcpkeepalive"},
     "windows": {"sleep", "hibernate", "displaysleep"},
 }
-SUPPORTED_READINESS_CHECKS = {
-    "macos": {"wireguard-path", "onepassword-session", "filevault-unattended-boot"},
-    "linux": set(),
-    "windows": {"wireguard-path", "onepassword-session", "execution-policy"},
-}
-INTERACTIVE_CHECKS = {"onepassword-session"}
-NODE_TYPE_RANK = {"application": 0, "readiness": 1, "configuration": 1}
-
-
-def node_id(node_type: str, logical_id: str) -> str:
-    prefix = {"application": "app", "configuration": "config", "readiness": "check"}[node_type]
-    return f"{prefix}:{logical_id}"
 
 
 def topological_order(nodes: dict[str, dict]) -> list[str]:
-    """Order a mixed app/config/readiness graph dependency-first.
-
-    Independent nodes are ordered deterministically: applications first, then
-    configurations and readiness checks, then by ID.
-    """
+    """Order configurations dependency-first, breaking independent ties by ID."""
     for identifier, node in nodes.items():
         for dependency in node.get("depends_on", []):
             if dependency not in nodes:
@@ -320,14 +286,14 @@ def topological_order(nodes: dict[str, dict]) -> list[str]:
         for dependency in dependencies:
             dependents[dependency].append(identifier)
 
-    def priority(identifier: str) -> tuple[int, str]:
-        return NODE_TYPE_RANK[nodes[identifier]["type"]], identifier
+    def priority(identifier: str) -> str:
+        return identifier
 
     ready = [priority(identifier) for identifier, deps in remaining.items() if not deps]
     heapq.heapify(ready)
     ordered: list[str] = []
     while ready:
-        _, identifier = heapq.heappop(ready)
+        identifier = heapq.heappop(ready)
         ordered.append(identifier)
         for dependent in dependents[identifier]:
             remaining[dependent].discard(identifier)
@@ -337,29 +303,6 @@ def topological_order(nodes: dict[str, dict]) -> list[str]:
         cyclic = sorted(set(nodes) - set(ordered))
         raise ValueError(f"Dependency cycle among: {', '.join(cyclic)}.")
     return ordered
-
-
-def provider_application(platform: str | None, definition: dict) -> str | None:
-    """The catalog application that installs this one's package, if any."""
-    target = definition.get(platform) if platform else None
-    provider = target.split("@", 1)[0] if isinstance(target, str) and "@" in target else None
-    return PROVIDER_APPLICATIONS.get(platform or "", {}).get(provider or "")
-
-
-def application_install_order(app_ids: list[str], applications: dict[str, dict]) -> list[str]:
-    """Return the selected app closure in dependency-first order."""
-    nodes = {
-        app_id: {
-            "type": "application",
-            "depends_on": list(applications[app_id].get("depends_on", [])),
-        }
-        for app_id in app_ids
-    }
-    for app_id, node in nodes.items():
-        for dependency in node["depends_on"]:
-            if dependency not in nodes:
-                raise ValueError(f"Application dependency '{dependency}' was not resolved.")
-    return topological_order(nodes)
 
 
 def apply_configuration_layers(configs: dict[str, dict], profile: dict) -> dict[str, dict]:
@@ -487,24 +430,106 @@ def _require_text(spec: dict, keys: tuple[str, ...], message: str) -> None:
         raise ValueError(message)
 
 
-def load_launch_targets() -> dict[str, dict]:
-    entries = load_yaml(ROOT / "catalog" / "launch-targets.yaml").get("launch_targets")
-    if not isinstance(entries, dict):
-        raise ValueError("catalog/launch-targets.yaml must contain a launch_targets mapping.")
-    for target_id, entry in entries.items():
-        if not isinstance(entry, dict) or not {"macos", "windows"} <= set(entry) <= {
-            "macos", "windows", "os_provided"
-        } or entry.get("os_provided", True) is not True:
-            raise ValueError(f"Launch target '{target_id}' needs macos and windows values.")
-        for platform, pattern in LAUNCH_TARGET_PATTERNS.items():
-            value = entry[platform]
-            if value is not None and not (isinstance(value, str) and pattern.fullmatch(value)):
-                raise ValueError(f"Launch target '{target_id}' has an invalid {platform} value.")
-    return entries
+def _has_control_characters(value: str) -> bool:
+    return any(ord(character) < 32 or ord(character) == 127 for character in value)
+
+
+def _valid_https_url(value: Any) -> bool:
+    """Require an actual HTTPS authority, not merely an HTTPS-looking prefix."""
+    if (not isinstance(value, str) or not value or _has_control_characters(value)
+            or any(character.isspace() for character in value) or "\\" in value):
+        return False
+    try:
+        parsed = urlsplit(value)
+        if (parsed.scheme != "https" or not parsed.hostname or parsed.netloc.endswith(":")
+                or parsed.username is not None
+                or parsed.password is not None or parsed.port == 0):
+            return False
+        hostname = parsed.hostname
+        try:
+            ipaddress.ip_address(hostname)
+            return True
+        except ValueError:
+            return _valid_hostname(hostname)
+    except ValueError:
+        return False
+
+
+def validate_configuration_spec(platform: str, config_id: str, spec: dict) -> None:
+    """Validate shared catalog contracts, including the runner's probe allowlist."""
+    requirements = spec.get("requires", [])
+    if not isinstance(requirements, list) or not all(
+        isinstance(item, str) and "." in item and not _has_control_characters(item)
+        and not any(character.isspace() for character in item) for item in requirements
+    ):
+        raise ValueError(f"Configuration '{config_id}' requires must be a list of IDs.")
+    source = spec.get("source")
+    if (isinstance(source, dict) and str(source.get("type", "")).startswith("onepassword-")
+            and "onepassword.session" not in requirements):
+        raise ValueError(f"Configuration '{config_id}' must require onepassword.session.")
+    kind = spec.get("kind")
+    if not isinstance(kind, str) or not kind or _has_control_characters(kind):
+        raise ValueError(f"Configuration '{config_id}' requires a valid kind.")
+    if kind == "package":
+        provider = spec.get("provider")
+        if not isinstance(provider, str) or provider not in PACKAGE_PROVIDERS.get(platform, set()):
+            raise ValueError(f"Package '{config_id}' has invalid {platform} provider '{provider}'.")
+        if provider == "manual":
+            if not _valid_https_url(spec.get("url")):
+                raise ValueError(f"Manual package '{config_id}' requires an HTTPS url.")
+        else:
+            _require_text(spec, ("package",), f"Package '{config_id}' requires a package ID.")
+            package = spec["package"]
+            if (package.startswith("-") or _has_control_characters(package)
+                    or any(character.isspace() for character in package)):
+                raise ValueError(f"Package '{config_id}' has an invalid package ID.")
+            if "url" in spec:
+                raise ValueError(f"Package '{config_id}' may only set url for provider manual.")
+        if provider == "chocolatey" and "package.chocolatey" not in requirements:
+            raise ValueError(f"Package '{config_id}' must require package.chocolatey.")
+    if "verify" in spec:
+        sys.path.insert(0, str(ROOT / "platforms" / "shared"))
+        from runner.providers import valid_program_file, verification_argv
+        record = spec["verify"]
+        if (not isinstance(record, dict) or set(record) - {"command", "files", "evidence", "note"}
+                or not (record.get("command") or record.get("files"))
+                or not (record.get("evidence") or record.get("note"))):
+            raise ValueError(f"Configuration '{config_id}' has an invalid verify block.")
+        if "command" in record:
+            if not isinstance(record["command"], str) or _has_control_characters(record["command"]):
+                raise ValueError(f"Configuration '{config_id}' has an invalid verify command.")
+            argv, reason = verification_argv(record)
+            if argv is None:
+                raise ValueError(f"Configuration '{config_id}' verify command: {reason}.")
+        if "files" in record and (
+            not isinstance(record["files"], list) or not record["files"]
+            or not all(valid_program_file(path, platform) and not _has_control_characters(path)
+                       for path in record["files"])
+        ):
+            raise ValueError(f"Configuration '{config_id}' has invalid verify files.")
+        if "evidence" in record and (
+            not _valid_https_url(record["evidence"])
+        ):
+            raise ValueError(f"Configuration '{config_id}' verify evidence must be HTTPS.")
+        if "note" in record and (not isinstance(record["note"], str) or not record["note"].strip()):
+            raise ValueError(f"Configuration '{config_id}' verify note must be nonempty text.")
+        if "note" in record and _has_control_characters(record["note"].replace("\n", "").replace("\t", "")):
+            raise ValueError(f"Configuration '{config_id}' verify note contains control characters.")
+    if "launch" in spec or kind == "os-app":
+        launch = spec.get("launch")
+        pattern = LAUNCH_TARGET_PATTERNS.get(platform)
+        if (kind not in {"package", "os-app"} or pattern is None
+                or not isinstance(launch, str) or _has_control_characters(launch)
+                or not pattern.fullmatch(launch)):
+            raise ValueError(f"Configuration '{config_id}' has an invalid {platform} launch target.")
+        if platform == "macos":
+            apps = [path for path in spec.get("verify", {}).get("files", []) if path.endswith(".app")]
+            if apps and any(path != launch.split("@", 1)[1] for path in apps):
+                raise ValueError(f"Configuration '{config_id}' launch and verify .app paths differ.")
 
 
 def pinned_app_lists(platform: str, config_id: str, spec: dict,
-                     launch_targets: dict[str, dict]) -> dict[str, list[str]]:
+                     config_defs: dict[str, dict]) -> dict[str, list[str]]:
     """Validated pin order per surface. Independent of consumer support."""
     surfaces = PIN_SURFACES.get(platform, ())
     for surface in ("taskbar", "start_menu"):
@@ -519,20 +544,21 @@ def pinned_app_lists(platform: str, config_id: str, spec: dict,
             raise ValueError(f"Configuration '{config_id}' {surface} must be a non-empty list of app IDs.")
         if len(set(ids)) != len(ids):
             raise ValueError(f"Configuration '{config_id}' {surface} lists an app twice.")
-        unknown = [item for item in ids if item not in launch_targets]
+        unknown = [item for item in ids if not isinstance(config_defs.get(item, {}).get(platform), dict)
+                   or config_defs[item][platform].get("kind") not in {"package", "os-app"}
+                   or not config_defs[item][platform].get("launch")]
         if unknown:
             raise ValueError(f"Configuration '{config_id}' {surface} has no launch target for: "
-                             f"{', '.join(unknown)} (see catalog/launch-targets.yaml).")
+                             f"{', '.join(unknown)}.")
     return lists
 
 
-def pinned_apps_args(platform: str, config_id: str, spec: dict) -> list[str]:
-    launch_targets = load_launch_targets()
-    lists = pinned_app_lists(platform, config_id, spec, launch_targets)
+def pinned_apps_args(platform: str, config_id: str, spec: dict, config_defs: dict[str, dict]) -> list[str]:
+    lists = pinned_app_lists(platform, config_id, spec, config_defs)
     args = []
     for surface, ids in lists.items():
         for app_id in ids:
-            target = launch_targets[app_id][platform]
+            target = config_defs[app_id][platform]["launch"]
             if target is None:
                 raise ValueError(f"Configuration '{config_id}' pins '{app_id}', whose {platform} "
                                  "launch target is not determined yet.")
@@ -542,24 +568,21 @@ def pinned_apps_args(platform: str, config_id: str, spec: dict) -> list[str]:
     return args
 
 
-def pinned_app_edges(platform: str, config_id: str, spec: dict, nodes: dict[str, dict]) -> list[str]:
+def pinned_app_edges(platform: str, config_id: str, spec: dict, nodes: dict[str, dict],
+                     config_defs: dict[str, dict]) -> list[str]:
     """Prerequisites of a pin list: its selected, package-installed apps.
 
     Pinning never installs, so an unselected app is an error. Manual installs
     cannot be proven present by the runner; the consumer checks them itself.
     """
-    launch_targets = load_launch_targets()
     edges: list[str] = []
-    for ids in pinned_app_lists(platform, config_id, spec, launch_targets).values():
+    for ids in pinned_app_lists(platform, config_id, spec, config_defs).values():
         for app_id in ids:
-            if launch_targets[app_id].get("os_provided"):
-                continue
-            identifier = node_id("application", app_id)
+            identifier = app_id
             if identifier not in nodes:
                 raise ValueError(f"Configuration '{config_id}' pins '{app_id}', "
                                  "which the profile does not select.")
-            target = nodes[identifier].get("target")
-            if isinstance(target, str) and not target.startswith("https://") and identifier not in edges:
+            if nodes[identifier].get("provider") != "manual" and identifier not in edges:
                 edges.append(identifier)
     return edges
 
@@ -599,7 +622,7 @@ def consumer_args(platform: str, config_id: str, spec: dict, config_defs: dict[s
     if kind in {"remote-login", "strip-onedrive", "wsl"}:
         return []
     if kind == "pinned-apps":
-        return pinned_apps_args(platform, config_id, spec)
+        return pinned_apps_args(platform, config_id, spec, config_defs)
     if kind == "power-settings":
         settings = spec.get("settings")
         allowed = POWER_SETTINGS.get(platform, set())
@@ -625,11 +648,11 @@ def consumer_args(platform: str, config_id: str, spec: dict, config_defs: dict[s
         server, share = spec.get("server"), spec.get("share")
         if not isinstance(server, str) or not isinstance(share, str):
             raise ValueError(f"Configuration '{config_id}' requires an SMB server and share.")
-        requirements = spec.get("requires", {}) if isinstance(spec.get("requires"), dict) else {}
+        requirements = spec.get("requires", [])
         tunnel_name = None
-        for check in requirements.get("readiness_checks", []):
+        for check in requirements:
             check_spec = config_defs.get(check, {}).get(platform)
-            if isinstance(check_spec, dict) and check_spec.get("check") == "wireguard-path":
+            if isinstance(check_spec, dict) and check_spec.get("kind") == "wireguard-path":
                 tunnel_name = _tunnel_name_of(f"readiness check {check}", check_spec, platform, config_defs)
         if not isinstance(tunnel_name, str) or not tunnel_name:
             raise ValueError(f"Configuration '{config_id}' has no supported WireGuard readiness check.")
@@ -678,7 +701,7 @@ def consumer_args(platform: str, config_id: str, spec: dict, config_defs: dict[s
 
 def readiness_args(check_id: str, spec: dict, platform: str = "macos",
                    config_defs: dict[str, dict] | None = None) -> list[str]:
-    check = spec.get("check")
+    check = spec.get("kind")
     if check == "wireguard-path":
         target = spec.get("target")
         tunnel_name = _tunnel_name_of(f"readiness check {check_id}", spec, platform, config_defs or {})
@@ -699,192 +722,90 @@ def readiness_args(check_id: str, spec: dict, platform: str = "macos",
 def build_execution_plan(
     profile_id: str,
     platform: str,
-    app_ids: list[str],
     config_ids: list[str],
     config_defs: dict[str, dict],
-    application_defs: dict[str, dict],
-    verification_defs: dict[str, dict],
-    app_sources: dict[str, list[str]] | None = None,
     config_sources: dict[str, list[str]] | None = None,
 ) -> dict:
     """Resolve the selection into one dependency-ordered pool of nodes."""
-    app_sources = app_sources or {}
     config_sources = config_sources or {}
     nodes: dict[str, dict] = {}
-    aliases: dict[str, str] = {}
-
-    for app_id in app_ids:
-        if app_id not in application_defs:
-            raise ValueError(f"Unknown application '{app_id}'.")
-        definition = application_defs[app_id]
-        platforms = verification_defs.get(app_id, {})
-        dependencies = list(definition.get("depends_on", []))
-        manager = provider_application(platform, definition)
-        # Selection adds the manager to the closure; it is absent only in partial plans.
-        if manager and manager != app_id and manager in app_ids and manager not in dependencies:
-            dependencies.append(manager)
-        nodes[node_id("application", app_id)] = {
-            "id": node_id("application", app_id),
-            "type": "application",
-            "name": app_id,
-            "selected_via": list(app_sources.get(app_id, [])),
-            "depends_on": [node_id("application", dep) for dep in dependencies]
-            # Like the manager above, absent only in partial plans.
-            + [f"config-ref:{dep}" for dep in application_configurations(platform, definition) if dep in config_ids],
-            "target": definition.get(platform),
-            "verification": platforms.get(platform) if isinstance(platforms, dict) else None,
-        }
-
-    def requirement_edges(owner: str, spec: dict) -> tuple[list[str], list[str]]:
-        requirements = spec.get("requires", {}) if isinstance(spec, dict) else {}
-        if not isinstance(requirements, dict):
-            raise ValueError(f"'{owner}' has invalid requires.")
-        edges = []
-        for app_id in requirements.get("applications", []):
-            if node_id("application", app_id) not in nodes:
-                raise ValueError(f"'{owner}' requires unresolved application '{app_id}'.")
-            edges.append(node_id("application", app_id))
-        config_edges = list(requirements.get("configurations", []))
-        checks = list(requirements.get("readiness_checks", []))
-        return edges + [f"config-ref:{dep}" for dep in config_edges], checks
-
-    pending_checks: list[tuple[str, str]] = []
-    snippet_groups: dict[str, dict] = {}
     for config_id in config_ids:
-        spec = config_defs[config_id].get(platform)
+        spec = config_defs.get(config_id, {}).get(platform)
         if not isinstance(spec, dict):
-            identifier = node_id("configuration", config_id)
-            nodes[identifier] = {
-                "id": identifier,
-                "type": "configuration",
-                "name": config_id,
-                "selected_via": list(config_sources.get(config_id, [])),
-                "depends_on": [],
-                "kind": None,
-                "supported": False,
-                "detail": f"no {platform} definition is cataloged",
-            }
-            aliases[config_id] = identifier
-            continue
+            raise ValueError(
+                f"Configuration '{config_id}' has no {platform} definition "
+                f"(selected via {', '.join(config_sources.get(config_id, [])) or 'plan selection'}). "
+                "Add it to configuration_excludes to build without it."
+            )
+        validate_configuration_spec(platform, config_id, spec)
         kind = spec.get("kind")
-        edges, checks = requirement_edges(f"configuration {config_id}", spec)
-        pending_checks.extend((check, config_id) for check in checks)
-        edges.extend(f"check-ref:{check}" for check in checks)
-        if kind in SNIPPET_KINDS and kind in SUPPORTED_CONFIG_KINDS.get(platform, set()):
-            source, order = spec.get("source"), spec.get("order")
-            if not isinstance(source, str) or not isinstance(order, int) or order < 0:
-                raise ValueError(f"Configuration '{config_id}' requires a source and numeric order.")
-            identifier = node_id("configuration", f"{kind}s")
-            group = snippet_groups.setdefault(kind, {
-                "id": identifier,
-                "type": "configuration",
-                "name": f"{kind}s",
-                "selected_via": [],
-                "depends_on": [],
-                "kind": kind,
-                "supported": True,
-                "members": [],
-                "interactive": False,
-                "elevation": "none",
-            })
-            group["members"].append({"id": config_id, "source": f"config/{source}", "order": order})
-            for reason in config_sources.get(config_id, []):
-                label = f"{config_id}: {reason}"
-                if label not in group["selected_via"]:
-                    group["selected_via"].append(label)
-            group["depends_on"].extend(edge for edge in edges if edge not in group["depends_on"])
-            aliases[config_id] = identifier
-            continue
-        if kind == "pinned-apps":
-            edges.extend(edge for edge in pinned_app_edges(platform, config_id, spec, nodes)
-                         if edge not in edges)
-        identifier = node_id("configuration", config_id)
-        traits = CONSUMERS.get((platform, kind), {})
+        traits = dict(CONSUMERS.get((platform, kind), {}))
+        if kind == "package":
+            traits.update(PROVIDER_TRAITS.get((platform, spec["provider"]), {}))
         node = {
-            "id": identifier,
-            "type": "configuration",
+            "id": config_id,
             "name": config_id,
             "selected_via": list(config_sources.get(config_id, [])),
-            "depends_on": edges,
+            "depends_on": list(dict.fromkeys(spec.get("requires", []))),
             "kind": kind,
-            "supported": kind in SUPPORTED_CONFIG_KINDS.get(platform, set()),
+            "supported": (platform, kind) in CONSUMERS,
             "interactive": bool(traits.get("interactive")),
             "elevation": traits.get("elevation", "none"),
             "refresh_on_apply": bool(traits.get("refresh_on_apply")),
-        }
-        if node["supported"]:
-            node["args"] = consumer_args(platform, config_id, spec, config_defs)
-        else:
-            node["detail"] = (spec.get("unsupported_note")
-                              or f"configuration kind '{kind}' has no {platform} consumer")
-        nodes[identifier] = node
-        aliases[config_id] = identifier
-
-    for group in snippet_groups.values():
-        group["members"].sort(key=lambda member: (member["order"], member["id"]))
-        nodes[group["id"]] = group
-
-    check_owners: dict[str, set[str]] = {}
-    for check_id, owner in pending_checks:
-        check_owners.setdefault(check_id, set()).add(f"configuration {owner}")
-    seen_checks: set[str] = set()
-    while pending_checks:
-        check_id, owner = pending_checks.pop(0)
-        check_owners.setdefault(check_id, set()).add(
-            owner if owner.startswith("readiness ") else f"configuration {owner}"
-        )
-        if check_id in seen_checks:
-            continue
-        seen_checks.add(check_id)
-        if check_id not in config_defs:
-            raise ValueError(f"Configuration '{owner}' requires unknown readiness check '{check_id}'.")
-        spec = config_defs[check_id].get(platform)
-        identifier = node_id("readiness", check_id)
-        if not isinstance(spec, dict) or spec.get("kind") != "readiness-check":
-            nodes[identifier] = {
-                "id": identifier, "type": "readiness", "name": check_id,
-                "selected_via": sorted(check_owners[check_id]), "depends_on": [],
-                "check": None, "supported": False,
-                "detail": f"no {platform} readiness check is cataloged",
-            }
-            continue
-        edges, nested = requirement_edges(f"readiness check {check_id}", spec)
-        pending_checks.extend((nested_id, f"readiness {check_id}") for nested_id in nested)
-        edges.extend(f"check-ref:{nested_id}" for nested_id in nested)
-        check = spec.get("check")
-        supported = check in SUPPORTED_READINESS_CHECKS.get(platform, set())
-        node = {
-            "id": identifier,
-            "type": "readiness",
-            "name": check_id,
-            "selected_via": sorted(check_owners[check_id]),
-            "depends_on": edges,
-            "check": check,
-            "supported": supported,
-            "interactive": check in INTERACTIVE_CHECKS,
-            "elevation": "none",
             "advisory": spec.get("advisory") is True,
+            "live_testable": bool(traits.get("live_testable")),
+            "reapply_on_failed": traits.get("reapply_on_failed", True),
+            "replace_on_drift": bool(traits.get("replace_on_drift")),
+            "section": traits.get("section", "Configurations"),
+            "args": [],
+            "detail": str(kind),
         }
-        if supported:
-            node["args"] = readiness_args(check_id, spec, platform, config_defs)
-        else:
-            node["detail"] = f"readiness check '{check}' is not implemented for {platform}"
-        nodes[identifier] = node
+        if "verify" in spec:
+            node["verify"] = {key: copy.deepcopy(value) for key, value in spec["verify"].items()
+                              if key in {"command", "files"}}
+        if kind == "package":
+            for key in ("provider", "package", "url"):
+                if key in spec:
+                    node[key] = spec[key]
+            node["detail"] = spec.get("url") or f"{spec['provider']}@{spec['package']}"
+        elif kind == "os-app":
+            node["launch"] = spec["launch"]
+            node["args"] = [spec["launch"]]
+            node["detail"] = spec["launch"]
+        elif isinstance(kind, str) and kind.endswith("-profile-snippet"):
+            source, order = spec.get("source"), spec.get("order")
+            if (not isinstance(source, str) or not source or not isinstance(order, int)
+                    or isinstance(order, bool) or order < 0):
+                raise ValueError(f"Configuration '{config_id}' requires a source and numeric order.")
+            loader_kind = kind.removesuffix("-snippet") + "-loader"
+            loaders = [dep for dep in node["depends_on"]
+                       if config_defs.get(dep, {}).get(platform, {}).get("kind") == loader_kind]
+            if len(loaders) != 1:
+                raise ValueError(f"Snippet '{config_id}' must require exactly one {loader_kind}.")
+            node["args"] = [f"config/{source}", str(order)]
+        elif isinstance(kind, str) and kind.endswith("-profile-loader"):
+            node["members"] = []
+        elif traits.get("section") == "Readiness checks":
+            node["args"] = readiness_args(config_id, spec, platform, config_defs)
+        elif node["supported"]:
+            node["args"] = consumer_args(platform, config_id, spec, config_defs)
+        if not node["supported"]:
+            node["detail"] = (spec.get("unsupported_note")
+                               or f"configuration kind '{kind}' has no {platform} consumer")
+        nodes[config_id] = node
 
-    # Resolve symbolic configuration/readiness references to node IDs.
-    for identifier, node in nodes.items():
-        resolved: list[str] = []
-        for edge in node["depends_on"]:
-            if edge.startswith("config-ref:"):
-                target_config = edge.split(":", 1)[1]
-                if target_config not in aliases:
-                    raise ValueError(f"'{identifier}' requires unresolved configuration '{target_config}'.")
-                edge = aliases[target_config]
-            elif edge.startswith("check-ref:"):
-                edge = node_id("readiness", edge.split(":", 1)[1])
-            if edge != identifier and edge not in resolved:
-                resolved.append(edge)
-        node["depends_on"] = resolved
+    for config_id, node in nodes.items():
+        spec = config_defs[config_id][platform]
+        if node["kind"] == "pinned-apps" and node["supported"]:
+            node["depends_on"] = list(dict.fromkeys(
+                node["depends_on"] + pinned_app_edges(platform, config_id, spec, nodes, config_defs)))
+        if str(node["kind"]).endswith("-profile-loader"):
+            snippet_kind = node["kind"].removesuffix("-loader") + "-snippet"
+            node["members"] = sorted([
+                {"id": item, "source": other["args"][0], "order": int(other["args"][1])}
+                for item, other in nodes.items()
+                if other["kind"] == snippet_kind and config_id in other["depends_on"]
+            ], key=lambda member: (member["order"], member["id"]))
 
     order = topological_order(nodes)
     return {
@@ -918,39 +839,68 @@ def load_configuration_catalogs() -> tuple[dict[str, dict], dict[str, list[str]]
                 )
             configurations.update(entries)
 
-    group_path = ROOT / "catalog" / "configuration-groups.yaml"
     groups: dict[str, list[str]] = {}
-    if group_path.exists():
-        groups = load_yaml(group_path)
-        if any(not isinstance(members, list) for members in groups.values()):
+    for group_path in sorted((ROOT / "catalog" / "groups").glob("*.yaml")):
+        entries = load_yaml(group_path)
+        duplicates = groups.keys() & entries.keys()
+        if duplicates:
+            raise ValueError(f"Group names are defined more than once: {', '.join(sorted(duplicates))}")
+        if any(not isinstance(members, list) or not all(isinstance(item, str) for item in members)
+               for members in entries.values()):
             raise ValueError("Every configuration group must be a list of configuration IDs.")
+        groups.update(entries)
+    for identifier in configurations:
+        if (not isinstance(identifier, str) or "." not in identifier
+                or _has_control_characters(identifier) or any(character.isspace() for character in identifier)):
+            raise ValueError(f"Catalog ID '{identifier}' must contain a dot.")
     return configurations, groups
 
 
-def resolve_machine_selections(profile: dict) -> tuple[list[str], list[str], dict[str, dict]]:
-    app_ids, config_ids, configs, _, _ = resolve_machine_selections_with_sources(profile)
-    return app_ids, config_ids, configs
+def validate_test_profile_selection(
+    profile: dict, config_ids: list[str], config_defs: dict[str, dict],
+) -> None:
+    """Test profiles select exactly their declared subjects and requires closure."""
+    tested = profile.get("test_profile_for")
+    if tested is None:
+        return
+    tested = [tested] if isinstance(tested, str) else tested
+    if (not isinstance(tested, list) or not tested
+            or not all(isinstance(item, str) and item in config_defs for item in tested)
+            or len(set(tested)) != len(tested)):
+        raise ValueError("test_profile_for must name unique cataloged configurations.")
+    if profile.get("configuration_groups") or profile.get("configuration_includes") != tested:
+        raise ValueError("A test profile selects only what test_profile_for names, plus requirements.")
+    platform = profile["identity"]["operating_system"]
+    expected: set[str] = set()
+
+    def visit(identifier: str) -> None:
+        if identifier in expected:
+            return
+        expected.add(identifier)
+        for dependency in config_defs[identifier][platform].get("requires", []):
+            visit(dependency)
+
+    for identifier in tested:
+        visit(identifier)
+    if set(config_ids) != expected:
+        raise ValueError("A test profile selects only what test_profile_for names, plus requirements.")
+
+
+def resolve_machine_selections(profile: dict) -> tuple[list[str], dict[str, dict]]:
+    config_ids, configs, _ = resolve_machine_selections_with_sources(profile)
+    return config_ids, configs
 
 
 def resolve_machine_selections_with_sources(
     profile: dict,
-) -> tuple[list[str], list[str], dict[str, dict], dict[str, list[str]], dict[str, list[str]]]:
-    applications, app_groups = load_application_catalog()
-    app_ids, app_sources = resolve_selection_with_sources(
-        profile.get("application_includes", []),
-        profile.get("application_groups", []),
-        profile.get("application_excludes", []),
-        app_groups,
-        set(applications),
-        "direct profile include",
-    )
-
+) -> tuple[list[str], dict[str, dict], dict[str, list[str]]]:
+    if any(key in profile for key in ("application_groups", "application_includes", "application_excludes")):
+        raise ValueError("Legacy application_* profile fields are not supported; use configuration_*.")
     configs, config_groups = load_configuration_catalogs()
     configs = apply_configuration_layers(configs, profile)
-    # Walk only the profile's own OS: another OS's requirements (for example
-    # the Windows WireGuard app) must not join, or conflict with, this closure.
     target = profile.get("identity", {}).get("operating_system")
-    walk_platforms = (target,) if target in PLATFORMS else PLATFORMS
+    if target not in PLATFORMS:
+        raise ValueError("Profile identity must name a supported operating_system.")
     config_ids, config_sources = resolve_selection_with_sources(
         profile.get("configuration_includes", []),
         profile.get("configuration_groups", []),
@@ -959,167 +909,97 @@ def resolve_machine_selections_with_sources(
         set(configs),
         "direct profile include",
     )
-    # Configuration dependencies are explicit and transitive. Exclusions are
-    # authoritative: a required excluded item makes the selection invalid.
-    app_exclusions = set(profile.get("application_excludes", []))
     config_exclusions = set(profile.get("configuration_excludes", []))
-    pending_configs = list(config_ids)
-    # Readiness checks are not selected configurations, but their own
-    # requirements (for example the tunnel a path check needs) join the closure.
-    seen_checks: set[str] = set()
-    def close_configurations() -> None:
-        while pending_configs:
-            config_id = pending_configs.pop()
-            for platform in walk_platforms:
-                spec = configs[config_id].get(platform)
-                requirements = spec.get("requires", {}) if isinstance(spec, dict) else {}
-                for check_id in requirements.get("readiness_checks", []) if isinstance(requirements, dict) else []:
-                    if check_id not in configs:
-                        raise ValueError(f"Configuration '{config_id}' requires unknown readiness check '{check_id}'.")
-                    if check_id in config_exclusions:
-                        raise ValueError(f"Required readiness check '{check_id}' is explicitly excluded.")
-                    if check_id not in seen_checks:
-                        seen_checks.add(check_id)
-                        pending_configs.append(check_id)
-            for platform in walk_platforms:
-                spec = configs[config_id].get(platform)
-                requirements = spec.get("requires", {}) if isinstance(spec, dict) else {}
-                if not isinstance(requirements, dict):
-                    raise ValueError(f"Configuration '{config_id}' has invalid requires.")
-                for app_id in requirements.get("applications", []):
-                    if app_id not in applications:
-                        raise ValueError(f"Configuration '{config_id}' requires unknown application '{app_id}'.")
-                    if app_id in app_exclusions:
-                        raise ValueError(f"Required application '{app_id}' is explicitly excluded.")
-                    reason = f"{'readiness' if config_id in seen_checks else 'configuration'} {config_id}"
-                    if app_id not in app_ids:
-                        app_ids.append(app_id)
-                    app_sources.setdefault(app_id, [])
-                    if reason not in app_sources[app_id]:
-                        app_sources[app_id].append(reason)
-                for dependency in requirements.get("configurations", []):
-                    if dependency not in configs:
-                        raise ValueError(f"Configuration '{config_id}' requires unknown configuration '{dependency}'.")
-                    if dependency in config_exclusions:
-                        raise ValueError(f"Required configuration '{dependency}' is explicitly excluded.")
-                    reason = f"{'readiness' if config_id in seen_checks else 'configuration'} {config_id}"
-                    if dependency not in config_ids:
-                        config_ids.append(dependency)
-                        pending_configs.append(dependency)
-                    config_sources.setdefault(dependency, [])
-                    if reason not in config_sources[dependency]:
-                        config_sources[dependency].append(reason)
-
-    # Resolve application-to-application dependencies and detect cycles.
     visiting: set[str] = set()
     visited: set[str] = set()
-    def visit_app(app_id: str) -> None:
-        if app_id in visiting:
-            raise ValueError(f"Application dependency cycle contains '{app_id}'.")
-        if app_id in visited:
+    selected = set(config_ids)
+
+    def visit(config_id: str, reason: str | None = None) -> None:
+        if config_id not in configs:
+            raise ValueError(f"Unknown required configuration '{config_id}'.")
+        if config_id in config_exclusions:
+            raise ValueError(f"Required configuration '{config_id}' is explicitly excluded.")
+        if reason:
+            reasons = config_sources.setdefault(config_id, [])
+            if reason not in reasons:
+                reasons.append(reason)
+        if config_id in visiting:
+            raise ValueError(f"Configuration dependency cycle contains '{config_id}'.")
+        if config_id in visited:
             return
-        visiting.add(app_id)
-        dependencies = applications[app_id].get("depends_on", [])
-        if not isinstance(dependencies, list):
-            raise ValueError(f"Application '{app_id}' has invalid depends_on.")
-        manager = provider_application(target, applications[app_id])
-        if manager and manager != app_id and manager not in dependencies:
-            dependencies = [*dependencies, manager]
-        for dependency in dependencies:
-            if dependency not in applications:
-                raise ValueError(f"Application '{app_id}' requires unknown application '{dependency}'.")
-            if dependency in app_exclusions:
-                raise ValueError(f"Required application '{dependency}' is explicitly excluded.")
-            reason = f"application {app_id}"
-            if dependency not in app_ids:
-                app_ids.append(dependency)
-            app_sources.setdefault(dependency, [])
-            if reason not in app_sources[dependency]:
-                app_sources[dependency].append(reason)
-            visit_app(dependency)
-        visiting.remove(app_id)
-        visited.add(app_id)
-    # Configurations can pull in applications and the other way round; repeat
-    # until neither adds anything.
-    while True:
-        close_configurations()
-        for app_id in list(app_ids):
-            visit_app(app_id)
-        for app_id in app_ids:
-            for dependency in application_configurations(target, applications[app_id]):
-                if dependency not in configs:
-                    raise ValueError(f"Application '{app_id}' requires unknown configuration '{dependency}'.")
-                if dependency in config_exclusions:
-                    raise ValueError(f"Required configuration '{dependency}' is explicitly excluded.")
-                if dependency not in config_ids:
-                    config_ids.append(dependency)
-                    pending_configs.append(dependency)
-                reasons = config_sources.setdefault(dependency, [])
-                if f"application {app_id}" not in reasons:
-                    reasons.append(f"application {app_id}")
-        if not pending_configs:
-            break
-    app_ids.sort()
-    config_ids.sort()
-    return app_ids, config_ids, configs, app_sources, config_sources
+        spec = configs[config_id].get(target)
+        if not isinstance(spec, dict):
+            raise ValueError(
+                f"Configuration '{config_id}' has no {target} definition "
+                f"(selected via {', '.join(config_sources.get(config_id, []))}). "
+                "Add it to configuration_excludes to build without it.")
+        validate_configuration_spec(target, config_id, spec)
+        selected.add(config_id)
+        visiting.add(config_id)
+        for dependency in spec.get("requires", []):
+            visit(dependency, f"configuration {config_id}")
+        if spec.get("kind") == "pinned-apps" and (target, "pinned-apps") in CONSUMERS:
+            for pins in pinned_app_lists(target, config_id, spec, configs).values():
+                for pin in pins:
+                    if configs[pin][target]["kind"] == "os-app":
+                        visit(pin, f"pinned by {config_id}")
+        visiting.remove(config_id)
+        visited.add(config_id)
+
+    for config_id in config_ids:
+        visit(config_id)
+    for config_id in selected:
+        spec = configs[config_id][target]
+        if spec.get("kind") == "pinned-apps" and (target, "pinned-apps") in CONSUMERS:
+            for pins in pinned_app_lists(target, config_id, spec, configs).values():
+                for pin in pins:
+                    if pin not in selected:
+                        raise ValueError(f"Configuration '{config_id}' pins '{pin}', which the profile does not select.")
+    validate_test_profile_selection(profile, sorted(selected), configs)
+    return sorted(selected), configs, {key: sorted(value) for key, value in config_sources.items()}
 
 
 def build_selection_tables(
-    app_ids: list[str],
     config_ids: list[str],
-    applications: dict[str, dict],
     configurations: dict[str, dict],
-    app_sources: dict[str, list[str]],
     config_sources: dict[str, list[str]],
     platform: str,
-) -> tuple[Table, Table]:
+) -> Table:
     """Create a reviewable summary of the resolved profile selections."""
-    app_table = Table(
-        title=f"Selected applications for {platform} (not installed by the builder)"
-    )
-    app_table.add_column("Application ID")
-    app_table.add_column("Selected via")
-    app_table.add_column("Platform target", overflow="fold")
-    for app_id in app_ids:
-        target = applications[app_id].get(platform)
-        app_table.add_row(
-            app_id,
-            ", ".join(app_sources.get(app_id, [])),
-            target if target is not None else "UNSUPPORTED / no target",
-        )
-
-    config_table = Table(title=f"Selected configuration payloads for {platform}")
+    config_table = Table(title=f"Selected configurations for {platform}")
+    config_table.add_column("Section")
     config_table.add_column("Configuration ID")
     config_table.add_column("Selected via")
     config_table.add_column("Kind")
     config_table.add_column("Payload source", overflow="fold")
-    for config_id in config_ids:
+    for config_id in sorted(config_ids, key=lambda item: (
+        CONSUMERS.get((platform, configurations[item].get(platform, {}).get("kind")), {}).get("section", "Configurations"),
+        item,
+    )):
         platform_definition = configurations[config_id].get(platform, {})
         pins = [f"{surface}: {', '.join(map(str, platform_definition[surface]))}"
                 for surface in ("taskbar", "start_menu")
                 if isinstance(platform_definition.get(surface), list)]
         config_table.add_row(
+            CONSUMERS.get((platform, platform_definition.get("kind")), {}).get("section", "Configurations"),
             config_id,
             ", ".join(config_sources.get(config_id, [])),
             str(platform_definition.get("kind", "NO PLATFORM DEFINITION")),
-            "; ".join(pins) or str(platform_definition.get("source", "—")),
+            "; ".join(pins) or str(platform_definition.get("source") or platform_definition.get("url")
+                                  or platform_definition.get("package", "—")),
         )
-    return app_table, config_table
+    return config_table
 
 
 def build_readiness_table(plan: dict) -> Table:
-    """List the readiness checks the selection pulls in through `requires`.
-
-    They never appear in the profile itself, so without this table the build
-    review would hide them.
-    """
+    """List selected readiness configurations, including explicit requirements."""
     table = Table(title=f"Readiness checks for {plan['platform']} (probed on the target)")
     table.add_column("Check ID")
     table.add_column("Selected via")
     table.add_column("Check")
     table.add_column("Notes")
     for node in plan["nodes"]:
-        if node["type"] != "readiness":
+        if node.get("section") != "Readiness checks":
             continue
         notes = []
         if not node.get("supported"):
@@ -1131,7 +1011,7 @@ def build_readiness_table(plan: dict) -> Table:
         table.add_row(
             node["name"],
             ", ".join(node.get("selected_via", [])),
-            str(node.get("check") or "—"),
+            str(node.get("kind") or "—"),
             ", ".join(notes) or "—",
         )
     return table
@@ -1145,15 +1025,11 @@ def safe_copy_selected_config(
         raise ValueError(f"Configuration '{config_id}' has no definition for {platform}.")
     # Secret-backed configurations carry only references. Their values are
     # fetched on the target machine and must never enter distributions.
-    if platform_spec.get("kind") in NO_PAYLOAD_KINDS:
-        return []
     source_value = platform_spec.get("source")
-    if isinstance(source_value, dict):
-        raise ValueError(
-            f"Configuration '{config_id}' source is data, not a distributable payload path."
-        )
-    if not isinstance(source_value, str) or not source_value:
-        raise ValueError(f"Configuration '{config_id}' has no source path for {platform}.")
+    if not isinstance(source_value, str):
+        return []
+    if not source_value:
+        raise ValueError(f"Configuration '{config_id}' has an empty source path.")
     config_root = (ROOT / "config").resolve()
     source = (config_root / source_value).resolve()
     try:
@@ -1251,10 +1127,7 @@ def commit_distribution(
 
 def copy_bundle_sources(
     payload: Path, profile_id: str, profile_path: Path, platform: str, selected_configs: list[str],
-    config_defs: dict[str, dict], app_ids: list[str] | None = None,
-    application_defs: dict[str, dict] | None = None,
-    verification_defs: dict[str, dict] | None = None,
-    app_sources: dict[str, list[str]] | None = None,
+    config_defs: dict[str, dict],
     config_sources: dict[str, list[str]] | None = None,
 ) -> list[str]:
     for directory in ("catalog", "profiles", "platforms", "schemas", "docs"):
@@ -1364,17 +1237,11 @@ prerequisites are satisfied; everything else is reported, never upgraded or remo
             copied_config_files.extend(
                 safe_copy_selected_config(config_id, config_defs[config_id], platform, payload)
             )
-    if application_defs is None:
-        application_defs, _ = load_application_catalog()
     plan = build_execution_plan(
         profile_id,
         platform,
-        app_ids or [],
         selected_configs,
         config_defs,
-        application_defs,
-        verification_defs if verification_defs is not None else load_verification_catalog(),
-        app_sources,
         config_sources,
     )
     write_execution_plan(payload, plan)
@@ -1877,11 +1744,9 @@ def main() -> int:
         if not (platform_source / entrypoint_name).is_file():
             raise ValueError(f"Platform runner is not available yet: {platform}")
 
-        app_ids, config_ids, config_defs, app_sources, config_sources = (
+        config_ids, config_defs, config_sources = (
             resolve_machine_selections_with_sources(profile)
         )
-        application_catalog, _ = load_application_catalog()
-        verification_catalog = load_verification_catalog()
         current_version = VERSION_PATH.read_text(encoding="ascii").strip()
         validate_version(current_version)
         bump_part: str | None = None
@@ -1936,25 +1801,20 @@ def main() -> int:
 
         CONSOLE.print(Panel.fit(
             f"Profile: [bold]{profile_id}[/]\nTarget: [bold]{platform}/{architecture}[/]\n"
-            f"Version: [bold]{version}[/]\nApplications: {len(app_ids)}\n"
+            f"Version: [bold]{version}[/]\n"
             f"Configurations: {len(config_ids)}\n"
             f"Delivery: {delivery}",
             title="Build plan",
         ))
-        application_table, configuration_table = build_selection_tables(
-            app_ids,
+        configuration_table = build_selection_tables(
             config_ids,
-            application_catalog,
             config_defs,
-            app_sources,
             config_sources,
             platform,
         )
-        CONSOLE.print(application_table)
         CONSOLE.print(configuration_table)
         CONSOLE.print(build_readiness_table(build_execution_plan(
-            profile_id, platform, app_ids, config_ids, config_defs,
-            application_catalog, verification_catalog, app_sources, config_sources,
+            profile_id, platform, config_ids, config_defs, config_sources,
         )))
         if not args.non_interactive and not CONSOLE.input("Continue with this build? (Y/n) ").strip().lower() in ("", "y", "yes"):
             CONSOLE.print("Build cancelled.")
@@ -1967,7 +1827,6 @@ def main() -> int:
         try:
             copied_config_files = copy_bundle_sources(
                 payload, profile_id, profile_path, platform, config_ids, config_defs,
-                app_ids, application_catalog, verification_catalog, app_sources,
                 config_sources,
             )
             hashed_files = []
@@ -1983,7 +1842,6 @@ def main() -> int:
                 "version": version,
                 "platform": platform,
                 "architecture": architecture,
-                "applications": app_ids,
                 "configurations": config_ids,
                 "configuration_files": sorted(copied_config_files),
                 "source_revision": revision,

@@ -10,7 +10,10 @@ ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
   echo "No macOS configuration consumer can run on this operating system." >&2
   exit 2
 }
-case "$MODE" in apply|verify) ;; *) echo "Unsupported consumer mode." >&2; exit 2 ;; esac
+case "$MODE" in apply|verify|replace) ;; *) echo "Unsupported consumer mode." >&2; exit 2 ;; esac
+if [ "$MODE" = replace ]; then
+  case "$KIND" in ssh-config|bash-profile-snippet|zsh-profile-snippet) ;; *) exit 2 ;; esac
+fi
 
 case "$KIND" in
   ssh-authorized-keys)
@@ -34,8 +37,9 @@ case "$KIND" in
     ;;
   ssh-config)
     [ "$#" -eq 4 ] || { echo "Invalid ssh-config consumer arguments." >&2; exit 2; }
+    SOURCE="$4"; case "$SOURCE" in /*) ;; *) SOURCE="$ROOT/$SOURCE" ;; esac
     exec /bin/bash "$ROOT/platforms/macos/consumers/ssh-config.sh" \
-      "$MODE" "$CONFIG_ID" "$ROOT/$4"
+      "$MODE" "$CONFIG_ID" "$SOURCE"
     ;;
   smb-share-mount)
     [ "$#" -eq 10 ] || { echo "Invalid smb-share-mount consumer arguments." >&2; exit 2; }
@@ -53,6 +57,11 @@ case "$KIND" in
     exec /bin/bash "$ROOT/platforms/macos/consumers/wireguard-endpoint-switch.sh" "$MODE" "$CONFIG_ID" "$@"
     ;;
   bash-profile-snippet|zsh-profile-snippet)
+    [ "$#" -eq 4 ] || [ "$#" -eq 5 ] || exit 2
+    SOURCE="$4"; case "$SOURCE" in /*) ;; *) SOURCE="$ROOT/$SOURCE" ;; esac
+    exec /bin/bash "$ROOT/platforms/shared/consumers/profile-snippets.sh" "$MODE" "$KIND" "$3" "$SOURCE" "${5:-0}"
+    ;;
+  bash-profile-loader|zsh-profile-loader)
     [ "$(( ($# - 2) % 3 ))" -eq 0 ] || {
       echo "Invalid profile snippet selection arguments." >&2
       exit 2

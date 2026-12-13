@@ -2,7 +2,7 @@
 
 - Keep desired intent separate from platform implementations; machine-specific intent belongs in profiles.
 - Applications have stable logical IDs. Provider-specific identifiers belong only in catalog platform mappings.
-- Treat package availability as unverified until checked against authoritative provider data; missing mappings must remain visible.
+- Treat package availability as unverified until checked against authoritative provider data.
 - Configuration must be idempotent. Normal runs never upgrade all packages or remove unmanaged software.
 - Destructive/disruptive operations require explicit authorization. Dry-run and verification are read-only.
 - Validate machine identity, OS, and architecture before mutations. Never invent unique hardware identifiers.

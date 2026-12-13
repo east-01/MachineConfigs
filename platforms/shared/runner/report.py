@@ -14,11 +14,11 @@ from .model import (
 
 # 2: MANUAL items no longer block `converged`; they are listed in `manual_review`.
 # 3: checks an audit left untested (`waived`) do not either; they are in `skipped`.
-REPORT_SCHEMA_VERSION = 3
+REPORT_SCHEMA_VERSION = 4
 SECTIONS = (
-    ("application", "Applications"),
-    ("readiness", "Readiness checks"),
-    ("configuration", "Configurations"),
+    "Applications",
+    "Readiness checks",
+    "Configurations",
 )
 _COLORS = {
     CONVERGED: "32", WARNING: "33", MISSING: "33", DRIFT: "35", BLOCKED: "90",
@@ -130,8 +130,9 @@ def render_text(document: dict, reports: Sequence[NodeReport], color: Optional[b
             if dependencies:
                 lines.append(f"  {'':>{number_width}}  {'':<11} {'':<{width}} after: {', '.join(dependencies)}")
         lines.append("")
-    for node_type, heading in (() if mode == "dry-run" else SECTIONS):
-        section = [report for report in reports if report.node.get("type") == node_type]
+    headings = list(dict.fromkeys([*SECTIONS, *(item.node.get("section", "Configurations") for item in reports)]))
+    for heading in (() if mode == "dry-run" else headings):
+        section = [report for report in reports if report.node.get("section", "Configurations") == heading]
         if not section:
             continue
         lines.append(heading)

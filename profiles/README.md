@@ -1,9 +1,40 @@
 # Profiles
 
-Profiles contain machine identity and desired selections; they do not duplicate platform code or provider identifiers. Application groups and direct `application_includes` are additive; `application_excludes` win over both. Enrollment binding is intentionally unset pending administrator decision.
+Schema **2** profiles contain machine identity and desired configuration
+selections, not provider identifiers or platform code.
+`configuration_groups` and `configuration_includes` are additive;
+`configuration_excludes` wins over both. A required excluded configuration
+is a build error. The former `application_*`, `roles` and `modules` fields
+are rejected: packages now use `package.*` configuration IDs.
 
-Profiles select reusable configuration groups with `configuration_groups`, add individual IDs with `configuration_includes`, and remove selections with `configuration_excludes`; exclusions win over groups and direct includes. Mack explicitly selects SSH consumers and Bash/Zsh profile examples. `winvm` selects the same intents for Windows with `windows-powershell-full-profile`; a smaller Windows profile could choose `windows-powershell-workstation`. Linux bundles support Bash snippets only. On Windows, `identity.hostname` must equal the computer name, and every Windows profile includes the `windows-base` group, which removes OneDrive. The exception is a test profile, marked with `test_profile_for: <configuration id>` or a list of IDs: it selects exactly those configurations and no applications, and skips the baseline groups. `mini` is the test profile for the Mini; it selects `power.remote-shutdown` (and, through it, `ssh.remote-login`) and the two `powershell.terminal-tab-identity` snippets, and nothing else. `desktop` is the test profile for Ethan-Desktop and selects only the two `powershell.terminal-tab-identity` snippets, until the desktop is reinstalled and gets a full profile tested on `winvm` first. See [Remote shutdown](../docs/specs/remote-shutdown.md) and [Terminal tab identity](../docs/specs/terminal-tab-identity.md). The former `modules` list is removed; modules were not consumed by the selection resolver.
+All selected configurations must have a block for the profile's OS.
+Missing-block errors identify selection sources and suggest an exclusion.
+An OS block with an unimplemented consumer remains visibly UNSUPPORTED.
+Dependencies join through each block's explicit `requires` list.
 
-`desktop.pinned-apps` takes its ordered app list from the profile: `configuration_settings` → `desktop.pinned-apps` → `taskbar` (macOS Dock or Windows taskbar) and, on Windows, `start_menu`. Use IDs from `catalog/launch-targets.yaml`. See [Pinned apps](../docs/specs/pinned-apps.md).
+Mack selects SSH consumers and Bash/Zsh examples. `winvm` selects the
+Windows equivalents with `windows-powershell-full-profile`; a smaller
+profile may choose `windows-powershell-workstation`. Snippets require
+their catalog shell loader. Selecting a loader alone writes an empty loader;
+deselected snippet files are retained but not sourced.
 
-Application prerequisites are derived from selected configuration dependencies; profiles should not carry per-application installer switches. The USB installer only installs the verified bundle, not applications.
+On Windows, `identity.hostname` must match the computer name; baseline
+installations include `windows-base` (which removes OneDrive).
+A test profile uses `test_profile_for` (one ID or a list), selects only those
+IDs plus their requirements, and skips baseline groups. `mini` tests remote
+shutdown and terminal-tab identity; `desktop` tests terminal-tab identity.
+See [Remote shutdown](../docs/specs/remote-shutdown.md) and
+[Terminal tab identity](../docs/specs/terminal-tab-identity.md).
+Enrollment binding remains intentionally unset pending an operator decision.
+
+`configuration_settings` permits only allowlisted per-kind overrides.
+For `desktop.pinned-apps`, set ordered `taskbar` (Dock on macOS) and/or
+Windows `start_menu` lists, for example
+`["package.firefox", "package.vscode", "os.terminal"]`.
+Targets live in catalog `launch:` fields. Pinned packages must already be
+selected; pinned OS apps join selection automatically. Pinning never installs.
+See [Pinned apps](../docs/specs/pinned-apps.md).
+
+The USB installer installs only the verified bundle, not packages.
+See [Catalog format](../docs/specs/catalog-format.md) and
+[Package-kind migration](../docs/specs/package-kind-migration.md).

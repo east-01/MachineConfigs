@@ -9,10 +9,16 @@ ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
   echo "No Linux configuration consumer can run on this operating system." >&2
   exit 2
 }
-case "$MODE" in apply|verify) ;; *) echo "Unsupported consumer mode." >&2; exit 2 ;; esac
+case "$MODE" in apply|verify|replace) ;; *) echo "Unsupported consumer mode." >&2; exit 2 ;; esac
+[ "$MODE" != replace ] || [ "$KIND" = bash-profile-snippet ] || exit 2
 
 case "$KIND" in
   bash-profile-snippet)
+    [ "$#" -eq 4 ] || [ "$#" -eq 5 ] || exit 2
+    SOURCE="$4"; case "$SOURCE" in /*) ;; *) SOURCE="$ROOT/$SOURCE" ;; esac
+    exec /bin/bash "$ROOT/platforms/shared/consumers/profile-snippets.sh" "$MODE" "$KIND" "$3" "$SOURCE" "${5:-0}"
+    ;;
+  bash-profile-loader)
     [ "$(( ($# - 2) % 3 ))" -eq 0 ] || {
       echo "Invalid profile snippet selection arguments." >&2
       exit 2

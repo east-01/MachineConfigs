@@ -15,7 +15,7 @@ from typing import Dict, List, Optional
 
 from runner import process
 from runner.adapter import Adapter
-from runner.model import MISSING, WARNING, Result
+from runner.model import CONVERGED, FAILED, MISSING, WARNING, Result
 from runner.onepassword import WINDOWS_SESSION_LINE, OnePasswordSession
 from runner.providers import ChocolateyProvider, WingetProvider
 
@@ -97,10 +97,14 @@ class WindowsAdapter(OnePasswordSession, Adapter):
         if added:
             os.environ["PATH"] = os.pathsep.join(current + added)
 
-    def probe(self, node: dict) -> Result:
-        if node.get("type") == "application":
-            self.refresh_path()
-        return super().probe(node)
+    def probe_package(self, node: dict) -> Result:
+        self.refresh_path()
+        return super().probe_package(node)
+
+    def apply_package(self, node: dict) -> Optional[Result]:
+        outcome = super().apply_package(node)
+        self.refresh_path()
+        return outcome
 
     def _choco_install(self, package: str) -> Result:
         return process.consumer_apply(self._script("choco-install.ps1", "-Package", package))
@@ -115,6 +119,15 @@ class WindowsAdapter(OnePasswordSession, Adapter):
     def _argv(self, mode: str, node: dict) -> Optional[List[str]]:
         kind, prompts = node.get("kind"), mode == "apply" and bool(node.get("interactive"))
         if kind == "powershell-profile-snippet":
+            args = node.get("args", [])
+            if not args:
+                return None
+            argv = self._script("dispatch.ps1", "-Mode", mode, "-Kind", kind,
+                                "-ConfigId", node["name"], "-Source", str(self.root / args[0]), prompts=False)
+            if len(args) > 1:
+                argv.extend(["-Order", str(args[1])])
+            return argv
+        if kind == "powershell-profile-loader":
             snippets = [
                 {"Id": member["id"], "Source": str(self.root / member["source"]), "Order": member["order"]}
                 for member in node.get("members", [])
@@ -149,9 +162,26 @@ class WindowsAdapter(OnePasswordSession, Adapter):
         argv = self._argv("apply", node)
         return process.consumer_apply(argv, env=self._consumer_env(node)) if argv else None
 
+    def replace(self, node: dict) -> Optional[Result]:
+        argv = self._argv("replace", node)
+        return process.consumer_replace(argv, env=self._consumer_env(node)) if argv else None
+
+    def probe_os_app(self, node: dict) -> Result:
+        launch = node.get("launch", "")
+        if launch.startswith("link@"):
+            path = os.path.expandvars(launch[5:])
+            return Result(CONVERGED, f"found {path}") if Path(path).is_file() else Result(FAILED, f"not found at {path}")
+        if launch.startswith("aumid@"):
+            code, stdout, _ = process.capture([
+                self.powershell, "-NoProfile", "-NonInteractive", "-Command",
+                "Get-StartApps | Select-Object -ExpandProperty AppID"], timeout=30)
+            if code == 0 and launch[6:].lower() in {line.strip().lower() for line in stdout.splitlines()}:
+                return Result(CONVERGED, f"found {launch[6:]}")
+        return Result(FAILED, f"not found at {launch}")
+
     # -- readiness ----------------------------------------------------------------
     def probe_readiness(self, node: dict) -> Result:
-        check = node.get("check")
+        check = node.get("kind")
         if check == "onepassword-session":
             return self._probe_op_session()
         if check == "wireguard-path":

@@ -76,7 +76,7 @@ class NodeReport:
     def as_dict(self) -> dict:
         return {
             "id": self.node["id"],
-            "type": self.node["type"],
+            "kind": self.node["kind"],
             "status": self.status,
             "detail": self.detail,
             "action": self.action,

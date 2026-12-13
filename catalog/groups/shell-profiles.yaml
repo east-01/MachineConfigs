@@ -1,0 +1,26 @@
+bash-full-profile:
+  - shell.bash-loader
+  - bash.example
+
+windows-powershell-full-profile:
+  - shell.powershell-loader
+  - powershell.kubectl-tools
+  - powershell.history-tools
+  - powershell.bpexec
+  - powershell.watch
+  - powershell.base64-tools
+  - powershell.file-editing
+  - powershell.windows-path-tools
+  - powershell.terminal-tab-identity-table
+  - powershell.terminal-tab-identity
+
+windows-powershell-workstation:
+  - shell.powershell-loader
+  - powershell.base64-tools
+  - powershell.kubectl-tools
+  - powershell.terminal-tab-identity-table
+  - powershell.terminal-tab-identity
+
+zsh-full-profile:
+  - shell.zsh-loader
+  - zsh.example

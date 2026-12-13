@@ -2,7 +2,30 @@
 
 **Research date:** 2026-12-09. Windows package targets were checked against live WinGet source metadata using `winget show --id <ID> --exact --source winget`; Microsoft Store source targets were checked with `winget search --query "NVIDIA Control Panel" --source msstore`. Chocolatey entries were checked against the package pages and their approval/version records.
 
-Use the package identifier exactly as listed. `winget@` identifies the community WinGet source. `winget-msstore@` identifies the Microsoft Store source accessed through WinGet; it is kept separate because IDs and source behavior differ. Windows 10/11's App Installer supplies WinGet on supported systems; use Microsoft's [WinGet installation documentation](https://learn.microsoft.com/en-us/windows/package-manager/winget/) if the client is absent. WinGet install commands should use `--exact`; Microsoft Store installs should additionally name `--source msstore` and follow any Store authorization prompts.
+Use the package identifier exactly as listed. Catalog entries now use
+`package.<logical-id>` under `configurations`, with `windows: {kind: package,
+provider: winget, package: Exact.ID}`. The historical IDs in the research
+table below are the suffixes of those configuration IDs. `provider: winget`
+identifies the community source; `winget-msstore` selects Microsoft Store
+through WinGet. Verification lives in the same OS block's `verify` (no
+status); launch IDs live in `launch`. Chocolatey blocks explicitly require
+`package.chocolatey` and have interactive, per-operation UAC traits.
+
+```yaml
+configurations:
+  package.rustdesk:
+    windows:
+      kind: package
+      provider: chocolatey
+      package: rustdesk
+      requires: [package.chocolatey]
+```
+
+Windows 10/11's App Installer supplies WinGet on supported systems; use
+Microsoft's [installation documentation](https://learn.microsoft.com/en-us/windows/package-manager/winget/)
+if absent. Use exact package IDs and the correct source; follow Store
+authorization prompts. This migration changes serialization, not the
+research date or evidence below.
 
 | Application ID | Provider | Exact package ID |
 |---|---|---|
@@ -65,3 +88,12 @@ Chocolatey is an additional Windows package manager, installed only when a selec
 A missing package-manager mapping does not imply an application is unsupported; the application catalog retains its vendor install page where no suitable package was confirmed. Package IDs are not copied from imported inventory unless separately verified against provider data. The WinGet repository and Chocolatey Community Repository are community maintained; review publisher, installer URL, package scripts, and source metadata before use. This research records package availability only. Installation is described in [Windows target](windows-target.md#applications): only applications selected by a profile are installed, and selecting one accepts its license.
 
 The 1Password CLI WinGet identifier was checked against the [Microsoft WinGet package manifest](https://github.com/microsoft/winget-pkgs/tree/master/manifests/a/AgileBits/1Password/CLI). The official 1Password CLI setup guide documents the WinGet installation route and `op --version` verification.
+
+## Migration test record
+
+2026-12-13, Windows 11 build 26200, Python 3.13 build venv:
+catalog/profile validation and builder/Windows provider unit suites passed,
+including explicit Chocolatey requirements and non-interactive skipping.
+See the [integration record](package-kind-migration.md#test-record).
+Provider calls are stubbed in unit tests; no packages were installed and
+these tests do not refresh the research evidence above.

@@ -1,0 +1,66 @@
+3d-printing:
+  - package.creality-print
+  - package.orcaslicer
+  - package.anycubicslicernext
+core:
+  - package.onepassword
+  - package.onepassword-cli
+  - package.firefox
+core-expanded:
+  - package.obsidian
+dev:
+  - package.git
+  - package.vscode
+  - package.node-24
+  - package.python-3.13
+  - package.uv
+dev-expanded:
+  - package.aws-cli
+  - package.docker-desktop
+  - package.helm
+  - package.cmake
+  - package.graphviz
+  - package.java-17
+  - package.dotnet-sdk-8
+engineering-cad:
+  - package.freecad
+  - package.blender
+  - package.audacity
+gaming:
+  - package.steam
+  - package.epic-games-launcher
+gaming-expanded:
+  - package.prism-launcher
+  - package.roblox
+  - package.wizard101
+homelab-administration:
+  - package.aws-cli
+  - package.helm
+  - package.minikube
+  - package.wireguard
+  - package.wireshark
+kubernetes-infrastructure:
+  - package.helm
+  - package.minikube
+  - package.aws-cli
+remote-access:
+  - package.rustdesk
+  - package.wireguard
+streaming-recording:
+  - package.streamlabs
+  - package.elgato-stream-deck
+  - package.elgato-4k-capture-utility
+win-dev:
+  - package.visual-studio-build-tools
+  - package.wsl-ubuntu
+  - package.arduino-ide
+  - package.unity-hub
+  - package.miktex
+  - package.strawberry-perl
+win-essentials:
+  - package.chocolatey
+win-utils:
+  - package.logitech-ghub
+  - package.signalrgb
+  - package.amd-software
+  - package.nvidia-control-panel

@@ -103,7 +103,7 @@ powershell -NoProfile -ExecutionPolicy RemoteSigned -File mcfg\configuremachine.
 powershell -NoProfile -ExecutionPolicy RemoteSigned -File mcfg\configuremachine.ps1 -Profile winvm -Audit
 ```
 
-- Resolve everything under **Needs attention**. Exit code 0 means converged. Ubuntu for WSL stays under **Manual review**. If an app is FAILED with "no program file at", check whether it works: if it does, it is installed in another folder, and `catalog/verification.yaml` needs that path. If not, reinstall it.
+- Resolve everything under **Needs attention**. Exit code 0 means converged. Ubuntu for WSL stays under **Manual review**. If a package is FAILED with "no program file at", check whether it works: if so, correct that package's inline `verify.files` in `catalog/configs/packages-*.yaml`; otherwise reinstall it.
 - Test SSH from another computer before you rely on it.
 - Restart the VM. Without signing in, check that SSH answers and the tunnel is up. Then sign in and check that `Z:` opens.
 

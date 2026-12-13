@@ -1,10 +1,19 @@
 # MachineConfigs
 
-Configuration-as-code for personal computers. This foundation keeps machine intent in profiles, logical application identities in a central catalog, and OS mechanisms in platform implementations. macOS is operational. Windows supports everything macOS does, but has not been applied on a real target yet (see [Windows target](docs/specs/windows-target.md)). Linux handles shell profiles only.
+Configuration-as-code for personal computers. Machine intent lives in profiles; packages, settings and readiness checks share one configuration catalog and dependency graph. OS mechanisms stay in platform implementations. macOS is operational. Windows supports everything macOS does, but has not been applied on a real target yet (see [Windows target](docs/specs/windows-target.md)). Linux handles shell profiles, Homebrew formula installs and read-only APT probes.
 
 ## Status
 
-This phase is a reviewable foundation, not an unattended rebuild system. The Mack application selection is proposed and requires administrator review. `apps.json` is a preserved WinGet export, not desired state. `docs/inventory-reconciliation.md` records normalization; source warning output was supplied in the project request and is summarized in that report.
+This remains a reviewable configuration system, not an unattended rebuild
+system. Review each machine's selections before applying them. Imported
+WinGet inventory is evidence, never desired state.
+`docs/inventory-reconciliation.md` records the historical normalization and
+notes that the referenced source inventory artifacts are absent from this
+checkout.
+
+The package-kind migration uses profile/plan schema 2 and report schema 4.
+Rebuild distributions; do not mix old plans with the new runner. Automated
+tests and dry-runs do not replace validation on the target machines.
 
 ## First review on Mack
 
@@ -52,8 +61,9 @@ Review the dry run (the execution order), then `--audit` for a read-only report 
 
 ## Layout
 
-- `profiles/`: machine identities and desired application groups/selections.
-- `catalog/`: stable logical application IDs and provider mappings.
+- `profiles/`: machine identities and desired configuration groups/selections (schema 2).
+- `catalog/configs/`: stable configuration IDs, including `package.*` installs and `os.*` apps.
+- `catalog/groups/`: reusable configuration groups, which can mix packages and settings.
 - `inventory/imports/`: preserved source exports, never direct desired state.
 - `platforms/`: OS-specific execution and provider implementations.
 - `config/`: shared and platform-specific intent.
@@ -62,3 +72,4 @@ Review the dry run (the execution order), then `--audit` for a read-only report 
 See [architecture](docs/architecture.md), [Windows script review](docs/existing-scripts-review.md), [outstanding decisions](docs/outstanding-decisions.md), and the [2026-12-10 project audit](docs/project-audit-2026-12-10.md).
 See [pinned apps](docs/specs/pinned-apps.md) for the Dock, taskbar and Start menu order.
 See the [distribution pipeline specification](docs/specs/distribution-pipeline.md) for bundle contents and delivery behavior.
+See the [package-kind migration](docs/specs/package-kind-migration.md) for the unified catalog, explicit prerequisites and schema changes, and [managed-file updates](docs/specs/managed-file-updates.md) for backups and consented replacement of local edits.

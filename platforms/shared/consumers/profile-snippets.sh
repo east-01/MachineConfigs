@@ -6,23 +6,35 @@ umask 077
 
 MODE="${1:?Missing mode}"
 KIND="${2:?Missing profile snippet kind}"
+. "$(dirname "$0")/managed-files.sh"
 case "$KIND" in
-  bash-profile-snippet) SHELL_ID=bash; EXTENSION=sh ;;
-  zsh-profile-snippet) SHELL_ID=zsh; EXTENSION=zsh ;;
+  bash-profile-snippet|bash-profile-loader) SHELL_ID=bash; EXTENSION=sh ;;
+  zsh-profile-snippet|zsh-profile-loader) SHELL_ID=zsh; EXTENSION=zsh ;;
   *) echo "Unsupported macOS profile snippet kind: $KIND" >&2; exit 3 ;;
 esac
-case "$MODE" in apply|verify|dry-run) ;; *) echo "Unsupported profile snippet mode." >&2; exit 2 ;; esac
+case "$MODE" in apply|verify|replace|dry-run) ;; *) echo "Unsupported profile snippet mode." >&2; exit 2 ;; esac
 TARGET_OS="$(uname -s)"
 case "$KIND:$TARGET_OS" in
-  bash-profile-snippet:Darwin|bash-profile-snippet:Linux|zsh-profile-snippet:Darwin) ;;
+  bash-profile-*:Darwin|bash-profile-*:Linux|zsh-profile-*:Darwin) ;;
   *) echo "No $KIND consumer is available for $TARGET_OS." >&2; exit 3 ;;
 esac
 
 IDS=()
 SOURCES=()
 ORDERS=()
+case "$KIND" in
+  *-snippet)
+    [ "$#" -eq 4 ] || [ "$#" -eq 5 ] || exit 2
+    ID="$3"; SOURCE="$4"
+    [[ "$ID" =~ ^[A-Za-z0-9_.-]+$ ]] && [ "$ID" != . ] && [ "$ID" != .. ] || exit 2
+    DESTINATION="$HOME/.config/machineconfigs/$SHELL_ID/snippets/$ID.snippet"
+    if [ "$MODE" = verify ]; then mf_state "$DESTINATION" "$SOURCE"; exit $?; fi
+    [ "$MODE" != dry-run ] || exit 0
+    mf_install "$MODE" "$DESTINATION" "$SOURCE"; exit $?
+    ;;
+esac
 while [ "$#" -gt 2 ]; do
-  [ "$#" -ge 3 ] || { echo "Incomplete profile snippet selection." >&2; exit 2; }
+  [ "$#" -ge 5 ] || { echo "Incomplete profile snippet selection." >&2; exit 2; }
   ID="$3"
   SOURCE="$4"
   ORDER="$5"
@@ -34,8 +46,22 @@ while [ "$#" -gt 2 ]; do
   ORDERS+=("$ORDER")
 done
 [ "$#" -eq 2 ] || { echo "Invalid profile snippet arguments." >&2; exit 2; }
+# Insertion sort keeps the loader deterministic even for direct invocations.
+for ((I=1; I<${#IDS[@]}; I++)); do
+  J="$I"
+  while [ "$J" -gt 0 ]; do
+    P=$((J-1))
+    if [ "$((10#${ORDERS[$P]}))" -lt "$((10#${ORDERS[$J]}))" ]; then break; fi
+    if [ "$((10#${ORDERS[$P]}))" -eq "$((10#${ORDERS[$J]}))" ] && [[ "${IDS[$P]}" < "${IDS[$J]}" ]]; then break; fi
+    VALUE="${IDS[$P]}"; IDS[$P]="${IDS[$J]}"; IDS[$J]="$VALUE"
+    VALUE="${SOURCES[$P]}"; SOURCES[$P]="${SOURCES[$J]}"; SOURCES[$J]="$VALUE"
+    VALUE="${ORDERS[$P]}"; ORDERS[$P]="${ORDERS[$J]}"; ORDERS[$J]="$VALUE"
+    J="$P"
+  done
+done
 
 MANAGED_ROOT="$HOME/.config/machineconfigs/$SHELL_ID"
+mf_directory_safe "$MANAGED_ROOT" || exit 5
 SNIPPETS_DIR="$MANAGED_ROOT/snippets"
 LOADER="$MANAGED_ROOT/loader.$EXTENSION"
 case "$SHELL_ID" in
@@ -86,6 +112,7 @@ profile_has_hook() {
 
 install_profile_hook() {
   PROFILE="$1"
+  mf_file_safe "$PROFILE" || return 5
   if [ -L "$PROFILE" ] || { [ -e "$PROFILE" ] && [ ! -f "$PROFILE" ]; }; then
     echo "Refusing non-regular or symlinked profile: $PROFILE" >&2
     return 5
@@ -119,6 +146,7 @@ install_profile_hook() {
 # Read-only classification of one profile file's hook: 0 present, 4 absent, 5 drift.
 profile_hook_state() {
   PROFILE="$1"
+  mf_file_safe "$PROFILE" || return 5
   if [ -L "$PROFILE" ] || { [ -e "$PROFILE" ] && [ ! -f "$PROFILE" ]; }; then return 5; fi
   [ -f "$PROFILE" ] || return 4
   BEGIN_COUNT="$(grep -Fxc "$BEGIN" "$PROFILE" || true)"
@@ -129,27 +157,14 @@ profile_hook_state() {
 }
 
 if [ "$MODE" = verify ]; then
-  if [ ! -d "$MANAGED_ROOT" ] && [ "${#IDS[@]}" -eq 0 ]; then
-    echo "Verified no $SHELL_ID profile snippets are selected."
-    exit 0
-  fi
   # Drift first: these are states apply refuses to overwrite.
-  if [ -L "$MANAGED_ROOT" ] || [ -L "$SNIPPETS_DIR" ] || [ -L "$LOADER" ] \
+  if [ -L "$MANAGED_ROOT" ] || [ -L "$LOADER" ] \
       || { [ -e "$LOADER" ] && [ ! -f "$LOADER" ]; }; then
     echo "Drift: symlinked or non-regular MachineConfigs $SHELL_ID paths; review manually." >&2; exit 5;
   fi
   if [ -f "$LOADER" ] && ! head -n 1 "$LOADER" | grep -Fqx '# Managed by MachineConfigs; edit the selected source snippets instead.'; then
     echo "Drift: an unmanaged file occupies the $SHELL_ID loader path." >&2; exit 5;
   fi
-  for INDEX in "${!IDS[@]}"; do
-    ID="${IDS[$INDEX]}"
-    DESTINATION="$SNIPPETS_DIR/$ID.snippet"
-    if [ -e "$DESTINATION" ] || [ -L "$DESTINATION" ]; then
-      [ -f "$DESTINATION" ] && [ ! -L "$DESTINATION" ] && cmp -s "${SOURCES[$INDEX]}" "$DESTINATION" || {
-        echo "Drift: installed $SHELL_ID snippet differs from the bundle ($ID); review and remove it to reinstall." >&2; exit 5;
-      }
-    fi
-  done
   for PROFILE in "${PROFILE_FILES[@]}"; do
     STATE=0; profile_hook_state "$PROFILE" || STATE=$?
     [ "$STATE" -ne 5 ] || { echo "Drift: MachineConfigs loader block in $PROFILE is modified, duplicated or not a regular file." >&2; exit 5; }
@@ -168,40 +183,20 @@ if [ "$MODE" = verify ]; then
       echo "Missing: managed loader is not registered in $PROFILE." >&2; exit 4;
     }
   done
-  for INDEX in "${!IDS[@]}"; do
-    ID="${IDS[$INDEX]}"
-    [ -f "$SNIPPETS_DIR/$ID.snippet" ] || {
-      echo "Missing: $SHELL_ID snippet is not installed ($ID)." >&2; exit 4;
-    }
-  done
   echo "Verified selected $SHELL_ID snippets and profile loader (contents not displayed)."
   exit 0
 fi
 
-if [ "${#IDS[@]}" -eq 0 ] && [ ! -d "$MANAGED_ROOT" ]; then
-  echo "No $SHELL_ID snippets selected; no profile changes needed."
-  exit 0
-fi
-if [ -L "$MANAGED_ROOT" ] || [ -L "$SNIPPETS_DIR" ]; then
+mf_file_safe "$LOADER" || exit 5
+if [ -L "$MANAGED_ROOT" ]; then
   echo "Refusing symlinked MachineConfigs profile directories." >&2
   exit 5
 fi
-mkdir -p "$SNIPPETS_DIR"
-for INDEX in "${!IDS[@]}"; do
-  ID="${IDS[$INDEX]}"
-  SOURCE="${SOURCES[$INDEX]}"
-  DESTINATION="$SNIPPETS_DIR/$ID.snippet"
-  [ -f "$SOURCE" ] || { echo "Unresolved: selected snippet source is missing ($ID)." >&2; exit 4; }
-  if [ -e "$DESTINATION" ]; then
-    [ -f "$DESTINATION" ] && [ ! -L "$DESTINATION" ] && cmp -s "$SOURCE" "$DESTINATION" || {
-      echo "Refusing to overwrite a conflicting managed snippet ($ID)." >&2
-      exit 5
-    }
-  else
-    cp "$SOURCE" "$DESTINATION"
-    chmod 600 "$DESTINATION"
-  fi
+for PROFILE in "${PROFILE_FILES[@]}"; do
+  STATE=0; profile_hook_state "$PROFILE" || STATE=$?
+  [ "$STATE" -ne 5 ] || { echo "Drift: modified profile hook; review manually." >&2; exit 5; }
 done
+mkdir -p "$MANAGED_ROOT"
 
 TEMP_LOADER="$(mktemp "$MANAGED_ROOT/.loader.XXXXXX")"
 cleanup_apply() { rm -f "$TEMP_LOADER"; }

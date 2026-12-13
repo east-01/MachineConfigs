@@ -1,0 +1,247 @@
+# Logical package IDs; provider identifiers remain platform-specific.
+configurations:
+  package.aws-cli:
+    windows:
+      kind: package
+      provider: winget
+      package: Amazon.AWSCLI
+      verify: {command: 'aws --version', evidence: 'https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html'}
+    macos:
+      kind: package
+      provider: homebrew-formula
+      package: awscli
+      verify: {command: 'aws --version', evidence: 'https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html'}
+    linux:
+      kind: package
+      provider: apt
+      package: awscli
+      verify: {command: 'aws --version', evidence: 'https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html'}
+  package.chocolatey:
+    windows:
+      kind: package
+      provider: winget
+      package: Chocolatey.Chocolatey
+      verify: {command: 'choco --version', evidence: 'https://docs.chocolatey.org/en-us/choco/commands/version/'}
+  package.cmake:
+    windows:
+      kind: package
+      provider: winget
+      package: Kitware.CMake
+      verify: {command: 'cmake --version', evidence: 'https://cmake.org/download/'}
+    macos:
+      kind: package
+      provider: homebrew-formula
+      package: cmake
+      verify: {command: 'cmake --version', evidence: 'https://cmake.org/download/'}
+    linux:
+      kind: package
+      provider: apt
+      package: cmake
+      verify: {command: 'cmake --version', evidence: 'https://cmake.org/download/'}
+  package.docker-desktop:
+    windows:
+      kind: package
+      provider: winget
+      package: Docker.DockerDesktop
+      requires: [windows.wsl]
+      verify:
+        files:
+          - '%ProgramFiles%\Docker\Docker\Docker Desktop.exe'
+          - '%LOCALAPPDATA%\Programs\DockerDesktop\Docker Desktop.exe'
+        evidence: https://docs.docker.com/desktop/setup/install/windows-install/
+        note: The all-users path was seen on Windows 11 build 26200 on 2026-12-10; the per-user folder is from the documentation.
+    macos:
+      kind: package
+      provider: homebrew-cask
+      package: docker
+      verify: {files: ['/Applications/Docker.app'], evidence: 'https://formulae.brew.sh/cask/docker-desktop'}
+    linux:
+      kind: package
+      provider: manual
+      url: https://docs.docker.com/get-docker/desktop/
+  package.dotnet-sdk-8:
+    windows:
+      kind: package
+      provider: winget
+      package: Microsoft.DotNet.SDK.8
+      verify:
+        files: ['%ProgramFiles%\dotnet\sdk\8.*\dotnet.dll']
+        note: Path seen on Windows 11 build 26200 on 2026-12-10.
+    macos:
+      kind: package
+      provider: manual
+      url: https://dotnet.microsoft.com/download/dotnet/8.0
+      # Manual verification required: the historical SDK-filter pipeline was
+      # not executable by the read-only verifier.
+      # Evidence: https://learn.microsoft.com/en-us/dotnet/core/install/macos
+    linux:
+      kind: package
+      provider: manual
+      url: https://dotnet.microsoft.com/download/dotnet/8.0
+      # Manual verification required: the historical SDK-filter pipeline was
+      # not executable by the read-only verifier.
+      # Evidence: https://learn.microsoft.com/en-us/dotnet/core/install/linux
+  package.git:
+    windows:
+      kind: package
+      provider: winget
+      package: Git.Git
+      verify: {command: 'git --version', evidence: 'https://git-scm.com/install/windows'}
+    macos:
+      kind: package
+      provider: homebrew-formula
+      package: git
+      verify: {command: 'git --version', evidence: 'https://git-scm.com/install/'}
+    linux:
+      kind: package
+      provider: apt
+      package: git
+      verify: {command: 'git --version', evidence: 'https://git-scm.com/install/'}
+  package.graphviz:
+    windows:
+      kind: package
+      provider: winget
+      package: Graphviz.Graphviz
+      verify: {command: 'dot -V', evidence: 'https://graphviz.org/download/'}
+    macos:
+      kind: package
+      provider: homebrew-formula
+      package: graphviz
+      verify: {command: 'dot -V', evidence: 'https://graphviz.org/download/'}
+    linux:
+      kind: package
+      provider: apt
+      package: graphviz
+      verify: {command: 'dot -V', evidence: 'https://graphviz.org/download/'}
+  package.helm:
+    windows:
+      kind: package
+      provider: winget
+      package: Helm.Helm
+      verify: {command: 'helm version --short', evidence: 'https://helm.sh/docs/intro/install/'}
+    macos:
+      kind: package
+      provider: homebrew-formula
+      package: helm
+      verify: {command: 'helm version --short', evidence: 'https://helm.sh/docs/intro/install/'}
+    linux:
+      kind: package
+      provider: homebrew-formula
+      package: helm
+      verify: {command: 'helm version --short', evidence: 'https://helm.sh/docs/intro/install/'}
+  package.java-17:
+    windows:
+      kind: package
+      provider: winget
+      package: Microsoft.OpenJDK.17
+      verify: {command: 'javac --version', evidence: 'https://learn.microsoft.com/en-us/java/openjdk/download'}
+    macos:
+      kind: package
+      provider: manual
+      url: https://learn.microsoft.com/en-us/java/openjdk/download
+      verify: {command: 'javac --version', evidence: 'https://learn.microsoft.com/en-us/java/openjdk/download'}
+    linux:
+      kind: package
+      provider: apt
+      package: openjdk-17-jdk
+      verify: {command: 'javac --version', evidence: 'https://learn.microsoft.com/en-us/java/openjdk/download'}
+  package.minikube:
+    windows:
+      kind: package
+      provider: winget
+      package: Kubernetes.minikube
+      verify: {command: 'minikube version --short', evidence: 'https://minikube.sigs.k8s.io/docs/start/'}
+    macos:
+      kind: package
+      provider: homebrew-formula
+      package: minikube
+      verify: {command: 'minikube version --short', evidence: 'https://minikube.sigs.k8s.io/docs/start/'}
+    linux:
+      kind: package
+      provider: homebrew-formula
+      package: minikube
+      verify: {command: 'minikube version --short', evidence: 'https://minikube.sigs.k8s.io/docs/start/'}
+  package.node-24:
+    windows:
+      kind: package
+      provider: winget
+      package: OpenJS.NodeJS.24
+      verify: {command: 'node --version', evidence: 'https://nodejs.org/en/download/package-manager/all'}
+    macos:
+      kind: package
+      provider: homebrew-formula
+      package: node@24
+      verify: {command: 'node --version', evidence: 'https://nodejs.org/en/download/package-manager/all'}
+    linux:
+      kind: package
+      provider: homebrew-formula
+      package: node@24
+      verify: {command: 'node --version', evidence: 'https://nodejs.org/en/download/package-manager/all'}
+  package.python-3.13:
+    windows:
+      kind: package
+      provider: winget
+      package: Python.Python.3.13
+      verify: {command: 'py -3.13 --version', evidence: 'https://www.python.org/downloads/'}
+    macos:
+      kind: package
+      provider: homebrew-formula
+      package: python@3.13
+      verify: {command: 'python3.13 --version', evidence: 'https://www.python.org/downloads/'}
+    linux:
+      kind: package
+      provider: homebrew-formula
+      package: python@3.13
+      verify: {command: 'python3.13 --version', evidence: 'https://www.python.org/downloads/'}
+  package.strawberry-perl:
+    windows:
+      kind: package
+      provider: winget
+      package: StrawberryPerl.StrawberryPerl
+      verify:
+        files: ['C:\Strawberry\perl\bin\perl.exe']
+        note: Path seen on Windows 11 build 26200 on 2026-12-10.
+  package.uv:
+    windows:
+      kind: package
+      provider: winget
+      package: astral-sh.uv
+      verify: {command: 'uv --version', evidence: 'https://docs.astral.sh/uv/getting-started/installation/'}
+    macos:
+      kind: package
+      provider: homebrew-formula
+      package: uv
+      verify: {command: 'uv --version', evidence: 'https://docs.astral.sh/uv/getting-started/installation/'}
+    linux:
+      kind: package
+      provider: homebrew-formula
+      package: uv
+      verify: {command: 'uv --version', evidence: 'https://docs.astral.sh/uv/getting-started/installation/'}
+  package.visual-studio-build-tools:
+    windows:
+      kind: package
+      provider: winget
+      package: Microsoft.VisualStudio.2022.BuildTools
+      verify:
+        files: ['%ProgramFiles(x86)%\Microsoft Visual Studio\2022\BuildTools\Common7\Tools\VsDevCmd.bat']
+        note: Path seen on Windows 11 build 26200 on 2026-12-10.
+  package.vscode:
+    windows:
+      kind: package
+      provider: winget
+      package: Microsoft.VisualStudioCode
+      # Get-StartApps, Windows 11 build 26200, 2026-12-10; confirm on the VM.
+      launch: aumid@Microsoft.VisualStudioCode
+      verify: {command: 'code --version', evidence: 'https://code.visualstudio.com/docs/setup/'}
+    macos:
+      kind: package
+      provider: homebrew-cask
+      package: visual-studio-code
+      # Bundle name checked against Homebrew cask data on 2026-12-10.
+      launch: app@/Applications/Visual Studio Code.app
+      verify: {command: 'code --version', evidence: 'https://code.visualstudio.com/docs/setup/'}
+    linux:
+      kind: package
+      provider: manual
+      url: https://code.visualstudio.com/download
+      verify: {command: 'code --version', evidence: 'https://code.visualstudio.com/docs/setup/'}

@@ -16,7 +16,17 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_windows import ROOT, windows_only, winvm_plan  # noqa: E402
+ROOT = Path(__file__).resolve().parents[2]
+windows_only = unittest.skipUnless(os.name == "nt" and shutil.which("powershell.exe"), "Windows PowerShell only")
+
+
+def winvm_plan():
+    # Keep consumer coverage independent from adapter test module migrations.
+    sys.path.insert(0, str(ROOT / "distpy"))
+    import build
+    profile = json.loads((ROOT / "profiles/winvm.json").read_text(encoding="utf-8"))
+    config_ids, configs, sources = build.resolve_machine_selections_with_sources(profile)
+    return build.build_execution_plan("winvm", "windows", config_ids, configs, sources)
 
 CONSUMERS = ROOT / "platforms" / "windows" / "consumers"
 WG = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "WireGuard" / "wg.exe"
@@ -241,10 +251,18 @@ exit $bad""")
         for order, name in enumerate(ids):
             (sources / f"{name}.ps1").write_text(f"# {name}\n", encoding="utf-8")
             entries.append(f"[pscustomobject]@{{ Id = '{name}'; Source = '{sources / name}.ps1'; Order = {order} }}")
+        install = ""
+        if mode != "verify":
+            install = "\n".join(
+                f"& '{CONSUMERS / 'profile-snippets.ps1'}' -Mode {mode} "
+                f"-Kind powershell-profile-snippet -ConfigId '{name}' -Source '{sources / name}.ps1'\n"
+                "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"
+                for name in ids)
         return self.powershell(f"""
 {fakes}
 $PROFILE = [pscustomobject]@{{ CurrentUserAllHosts = '{self.profile}' }}
-& '{CONSUMERS / 'profile-snippets.ps1'}' -Mode {mode} -Snippets @({', '.join(entries)})
+{install}
+& '{CONSUMERS / 'profile-snippets.ps1'}' -Mode {mode} -Kind powershell-profile-loader -Snippets @({', '.join(entries)})
 exit $LASTEXITCODE""")
 
     def test_snippets_apply_over_an_existing_profile_and_reapply(self):

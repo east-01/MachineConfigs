@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from .model import FAILED, Result, status_for_exit_code
@@ -49,13 +50,9 @@ def capture(argv: Sequence[str], env: Optional[Dict[str, str]] = None,
 
 
 def interactive(argv: Sequence[str], env: Optional[Dict[str, str]] = None) -> int:
-    """Run a mutating command attached to the operator's terminal."""
-    try:
-        return subprocess.run(list(argv), env=_merged(env), check=False).returncode
-    except FileNotFoundError:
-        return 127
-    except OSError:
-        return 126
+    """Run a mutating command; diagnostics never contaminate report stdout."""
+    code, _ = interactive_tee_stderr(argv, env=env)
+    return code
 
 
 # Only the tail of a consumer's stderr is kept, to name the failure reason.
@@ -66,17 +63,44 @@ def interactive_tee_stderr(argv: Sequence[str],
                            env: Optional[Dict[str, str]] = None) -> Tuple[int, str]:
     """Like `interactive`, but also remember the tail of stderr.
 
-    stdin and stdout stay attached to the terminal. stderr is forwarded to the
-    terminal as it arrives (byte by byte, so prompts without a newline still
-    show) and only its last few KiB are kept in memory, never written anywhere.
+    stdin stays attached to the terminal. Both output streams are forwarded to
+    stderr as they arrive, keeping JSON stdout clean. Only the stderr tail is
+    retained, so noisy stdout cannot hide the consumer's failure reason.
     """
     try:
-        child = subprocess.Popen(list(argv), env=_merged(env), stderr=subprocess.PIPE)
+        child = subprocess.Popen(list(argv), env=_merged(env), stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE)
     except FileNotFoundError:
         return 127, f"{argv[0]} is not available"
     except OSError as error:
         return 126, str(error)
     sink = getattr(sys.stderr, "buffer", None)
+    lock = threading.Lock()
+
+    def forward(chunk: bytes) -> None:
+        with lock:
+            if sink is not None:
+                sink.write(chunk)
+                sink.flush()
+            else:
+                sys.stderr.write(chunk.decode("utf-8", "replace"))
+                sys.stderr.flush()
+
+    def forward_stdout() -> None:
+        assert child.stdout is not None
+        try:
+            while True:
+                chunk = os.read(child.stdout.fileno(), 1024)
+                if not chunk:
+                    break
+                forward(chunk)
+        finally:
+            child.stdout.close()
+
+    # Drain both pipes concurrently: an installer may fill either one before
+    # writing to the other. Capturing them sequentially can deadlock.
+    stdout_thread = threading.Thread(target=forward_stdout, daemon=True)
+    stdout_thread.start()
     tail = b""
     assert child.stderr is not None
     descriptor = child.stderr.fileno()
@@ -84,15 +108,12 @@ def interactive_tee_stderr(argv: Sequence[str],
         chunk = os.read(descriptor, 1024)
         if not chunk:
             break
-        if sink is not None:
-            sink.write(chunk)
-            sink.flush()
-        else:
-            sys.stderr.write(chunk.decode("utf-8", "replace"))
-            sys.stderr.flush()
+        forward(chunk)
         tail = (tail + chunk)[-_STDERR_TAIL_BYTES:]
     child.stderr.close()
-    return child.wait(), tail.decode("utf-8", "replace")
+    code = child.wait()
+    stdout_thread.join()
+    return code, tail.decode("utf-8", "replace")
 
 
 def interactive_capture_stdout(argv: Sequence[str],
@@ -144,6 +165,16 @@ def consumer_apply(argv: List[str], env: Optional[Dict[str, str]] = None) -> Res
         return Result(status, "applied")
     reason = last_line(stderr_tail)
     return Result(status, f"{reason} (exit {code})" if reason else f"consumer exited {code}")
+
+
+def consumer_replace(argv: List[str], env: Optional[Dict[str, str]] = None) -> Result:
+    """Consent was collected by the CLI; retain the consumer's backup receipt."""
+    code, stdout, stderr = capture(argv, env=env)
+    status = status_for_exit_code(code)
+    if code == 0:
+        return Result(status, stdout.strip() or last_line(stderr) or "replaced")
+    detail = last_line(stderr, stdout) or f"consumer exited {code}"
+    return Result(status, detail)
 
 
 def _merged(env: Optional[Dict[str, str]]) -> Optional[Dict[str, str]]:

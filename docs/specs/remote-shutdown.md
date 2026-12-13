@@ -166,8 +166,10 @@ missing or unresolved, 5 drift. Drift, which apply never repairs:
 
 Builder traits: `("windows", "remote-shutdown"): {"interactive": True,
 "elevation": "uac-per-operation", "refresh_on_apply": True}` (the key lives in
-1Password, so apply re-reads it). The kind is in `SECRET_BACKED_KINDS`. The
-only profile-overridable setting is `allowed_from`.
+1Password, so apply re-reads it). Its OS block directly requires
+`onepassword.session`, granting run-scoped token access without a kind list.
+The session requires `package.onepassword-cli`, which requires
+`package.onepassword`. The only profile-overridable setting is `allowed_from`.
 
 ## Deselection and removal
 

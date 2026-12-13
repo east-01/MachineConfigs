@@ -19,86 +19,98 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import build  # noqa: E402
 from build import (  # noqa: E402
-    ROOT, build_execution_plan, build_selection_tables, load_application_catalog,
-    load_verification_catalog, resolve_machine_selections_with_sources,
+    ROOT, build_execution_plan, build_selection_tables, resolve_machine_selections_with_sources,
 )
 
 PIN = "desktop.pinned-apps"
 
 
-def plan_for(platform, settings, apps=("firefox", "vscode")):
+def plan_for(platform, settings, apps=("package.firefox", "package.vscode")):
     profile = {"id": "t", "identity": {"operating_system": platform},
-               "application_includes": list(apps), "configuration_includes": [PIN],
+               "configuration_includes": [PIN, *apps],
                "configuration_settings": {PIN: settings} if settings else {}}
-    app_ids, config_ids, configs, app_sources, config_sources = (
+    config_ids, configs, config_sources = (
         resolve_machine_selections_with_sources(profile))
-    applications, _ = load_application_catalog()
-    return build_execution_plan("t", platform, app_ids, config_ids, configs, applications,
-                                load_verification_catalog(), app_sources, config_sources)
+    return build_execution_plan("t", platform, config_ids, configs, config_sources)
 
 
 def pin_node(*args, **kwargs):
-    return {node["id"]: node for node in plan_for(*args, **kwargs)["nodes"]}[f"config:{PIN}"]
+    return {node["id"]: node for node in plan_for(*args, **kwargs)["nodes"]}[PIN]
 
 
 class BuildRuleTests(unittest.TestCase):
+    def test_pinned_os_app_conflicts_with_exclusion(self):
+        profile = {
+            "identity": {"operating_system": "macos"},
+            "configuration_includes": [PIN],
+            "configuration_excludes": ["os.terminal"],
+            "configuration_settings": {PIN: {"taskbar": ["os.terminal"]}},
+        }
+        with self.assertRaisesRegex(ValueError, "os.terminal.*explicitly excluded"):
+            resolve_machine_selections_with_sources(profile)
+
     def test_macos_keeps_order_and_depends_on_package_apps_only(self):
-        node = pin_node("macos", {"taskbar": ["vscode", "terminal", "xcode", "firefox"]},
-                        apps=("firefox", "vscode", "xcode"))
+        node = pin_node("macos", {"taskbar": ["package.vscode", "os.terminal", "package.xcode", "package.firefox"]},
+                         apps=("package.firefox", "package.vscode", "package.xcode"))
         self.assertTrue(node["supported"])
         self.assertFalse(node["interactive"])
         self.assertEqual(node["args"], [
-            "vscode=/Applications/Visual Studio Code.app",
-            "terminal=/System/Applications/Utilities/Terminal.app",
-            "xcode=/Applications/Xcode.app", "firefox=/Applications/Firefox.app"])
-        # OS-provided and manual-install apps do not gate the node.
-        self.assertEqual(node["depends_on"], ["app:vscode", "app:firefox"])
+            "package.vscode=/Applications/Visual Studio Code.app",
+            "os.terminal=/System/Applications/Utilities/Terminal.app",
+            "package.xcode=/Applications/Xcode.app", "package.firefox=/Applications/Firefox.app"])
+        self.assertEqual(node["depends_on"], ["package.vscode", "os.terminal", "package.firefox"])
+        nodes = {item["id"]: item for item in plan_for("macos", {"taskbar": ["os.terminal"]}, apps=())["nodes"]}
+        self.assertEqual(nodes["os.terminal"]["kind"], "os-app")
 
     def test_invalid_lists_fail_the_build(self):
         for platform, settings, message in (
             ("macos", None, "needs an app order"),
             ("macos", {"taskbar": []}, "non-empty list"),
-            ("macos", {"taskbar": "firefox"}, "non-empty list"),
-            ("macos", {"taskbar": ["firefox", "firefox"]}, "twice"),
-            ("macos", {"taskbar": ["firefoxx"]}, "no launch target"),
-            ("macos", {"taskbar": ["obsidian"]}, "does not select"),
-            ("macos", {"taskbar": ["firefox"], "start_menu": ["firefox"]}, "macos does not have"),
+            ("macos", {"taskbar": "package.firefox"}, "non-empty list"),
+            ("macos", {"taskbar": ["package.firefox", "package.firefox"]}, "twice"),
+            ("macos", {"taskbar": ["package.firefoxx"]}, "no launch target"),
+            ("macos", {"taskbar": ["package.obsidian"]}, "does not select"),
+            ("macos", {"taskbar": ["package.firefox"], "start_menu": ["package.firefox"]}, "macos does not have"),
             ("macos", {"position": "left"}, "may not override"),
             ("windows", None, "needs an app order"),
-            ("windows", {"start_menu": ["obsidian"]}, "does not select"),
+            ("windows", {"start_menu": ["package.obsidian"]}, "does not select"),
         ):
             with self.subTest(platform=platform, settings=settings):
                 with self.assertRaisesRegex(ValueError, message):
                     plan_for(platform, settings)
 
     def test_windows_passes_both_surfaces_in_order(self):
-        node = pin_node("windows", {"taskbar": ["firefox", "terminal"], "start_menu": ["vscode"]})
+        node = pin_node("windows", {"taskbar": ["package.firefox", "os.terminal"], "start_menu": ["package.vscode"]})
         self.assertTrue(node["supported"])
         self.assertEqual([arg.split("=")[0] for arg in node["args"]],
-                         ["taskbar:firefox", "taskbar:terminal", "start_menu:vscode"])
+                          ["taskbar:package.firefox", "taskbar:os.terminal", "start_menu:package.vscode"])
         self.assertEqual(node["elevation"], "uac-per-operation")
-        self.assertEqual(node["depends_on"], ["app:firefox", "app:vscode"])
+        self.assertEqual(node["depends_on"], ["package.firefox", "os.terminal", "package.vscode"])
 
     def test_undetermined_target_fails_the_build(self):
-        targets = {"terminal": {"os_provided": True, "macos": None, "windows": None}}
-        with patch.object(build, "load_launch_targets", return_value=targets):
-            for platform in ("macos", "windows"):
-                with self.assertRaisesRegex(ValueError, "not determined yet"):
-                    plan_for(platform, {"taskbar": ["terminal"]})
+        for platform in ("macos", "windows"):
+            with self.assertRaisesRegex(ValueError, "no launch target"):
+                build.pinned_app_lists(platform, PIN, {"taskbar": ["os.terminal"]},
+                                       {"os.terminal": {platform: {"kind": "os-app"}}})
 
     def test_launch_target_formats(self):
-        def load(**entry):
-            with patch.object(build, "load_yaml", return_value={"launch_targets": {
-                    "x": {"macos": None, "windows": None, **entry}}}):
-                return build.load_launch_targets()
+        def load(platform, value):
+            return build.validate_configuration_spec(platform, "os.x", {"kind": "os-app", "launch": value})
         for value in ("aumid@Microsoft.Windows.Explorer", "aumid@Vendor.App_abc123!App",
-                      r"link@%ALLUSERSPROFILE%\Microsoft\Windows\Start Menu\Programs\X.lnk"):
-            load(windows=value)
+                       r"link@%LOCALAPPDATA%\Microsoft\Windows\Start Menu\Programs\X.lnk"):
+            load("windows", value)
         for entry in ({"windows": "firefox"}, {"windows": "aumid@has space"}, {"windows": "link@X.lnk"},
                       {"macos": "/Applications/X.app"}, {"macos": "app@Applications/X.app"},
-                      {"macos": "app@/Applications/X"}, {"linux": None}, {"os_provided": "yes"}):
+                       {"macos": "app@/Applications/X"}, {"linux": None}):
             with self.subTest(entry=entry), self.assertRaises(ValueError):
-                load(**entry)
+                load(*next(iter(entry.items())))
+        load("macos", "app@/Applications/X.app")
+        with self.assertRaisesRegex(ValueError, "paths differ"):
+            build.validate_configuration_spec("macos", "package.x", {
+                "kind": "package", "provider": "homebrew-cask", "package": "x",
+                "launch": "app@/Applications/X.app",
+                "verify": {"files": ["/Applications/Y.app"], "note": "Observed locally"},
+            })
 
     def test_mack_profile_builds_and_the_review_shows_its_order(self):
         from rich.console import Console
@@ -106,15 +118,12 @@ class BuildRuleTests(unittest.TestCase):
         order = profile["configuration_settings"].get(PIN, {}).get("taskbar")
         if PIN not in profile["configuration_includes"]:
             self.skipTest("Mack does not select pinned apps")
-        app_ids, config_ids, configs, app_sources, config_sources = (
+        config_ids, configs, config_sources = (
             resolve_machine_selections_with_sources(profile))
-        applications, _ = load_application_catalog()
-        plan = build_execution_plan("mack", "macos", app_ids, config_ids, configs, applications,
-                                    load_verification_catalog(), app_sources, config_sources)
-        node = {item["id"]: item for item in plan["nodes"]}[f"config:{PIN}"]
+        plan = build_execution_plan("mack", "macos", config_ids, configs, config_sources)
+        node = {item["id"]: item for item in plan["nodes"]}[PIN]
         self.assertEqual([argument.split("=")[0] for argument in node["args"]], order)
-        _, table = build_selection_tables(app_ids, config_ids, applications, configs,
-                                          app_sources, config_sources, "macos")
+        table = build_selection_tables(config_ids, configs, config_sources, "macos")
         console = Console(record=True, width=400, file=io.StringIO())
         console.print(table)
         self.assertIn("taskbar: " + ", ".join(order), console.export_text())
