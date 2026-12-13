@@ -71,18 +71,20 @@ class BuildRuleTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     plan_for(platform, settings)
 
-    def test_windows_records_both_surfaces_and_stays_visibly_unsupported(self):
+    def test_windows_passes_both_surfaces_in_order(self):
         node = pin_node("windows", {"taskbar": ["firefox", "terminal"], "start_menu": ["vscode"]})
-        self.assertFalse(node["supported"])
-        self.assertIn("not applied on Windows yet", node["detail"])
+        self.assertTrue(node["supported"])
+        self.assertEqual([arg.split("=")[0] for arg in node["args"]],
+                         ["taskbar:firefox", "taskbar:terminal", "start_menu:vscode"])
+        self.assertEqual(node["elevation"], "uac-per-operation")
         self.assertEqual(node["depends_on"], ["app:firefox", "app:vscode"])
 
-    def test_undetermined_target_fails_only_where_a_consumer_exists(self):
+    def test_undetermined_target_fails_the_build(self):
         targets = {"terminal": {"os_provided": True, "macos": None, "windows": None}}
         with patch.object(build, "load_launch_targets", return_value=targets):
-            with self.assertRaisesRegex(ValueError, "not determined yet"):
-                plan_for("macos", {"taskbar": ["terminal"]})
-            self.assertFalse(pin_node("windows", {"taskbar": ["terminal"]})["supported"])
+            for platform in ("macos", "windows"):
+                with self.assertRaisesRegex(ValueError, "not determined yet"):
+                    plan_for(platform, {"taskbar": ["terminal"]})
 
     def test_launch_target_formats(self):
         def load(**entry):

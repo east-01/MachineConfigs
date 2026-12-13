@@ -27,7 +27,7 @@ execution-plan.json  ───── bundle ─────────▶   run
 - **Builder** (`distpy/build.py`): `build_execution_plan()` emits `execution-plan.json` for every platform. The old generated dispatchers (`apply-configurations.sh` / `.ps1`) and `application-plan.json` are gone. Per-kind argument validation (`consumer_args`, `readiness_args`) stays at build time, so a malformed catalog entry fails the build, not the target.
 - **Core** (`platforms/shared/runner/`): Python 3.9+ standard library only. On macOS it runs under the Command Line Tools' `/usr/bin/python3`, which bootstrap already requires. It is started with `python3 -I`, so neither `PYTHONPATH` nor user site-packages can inject modules.
 - **Adapters** (`platforms/{macos,linux,windows}/adapter.py`): implement `probe(node)` (read-only), `apply(node)` (returns `None` when there's no automatic remediation), `live_test(node)` (audit's consented test of an interactive readiness check; `None` when there is none), `unmanaged_inventory()` and `host_facts()`. They call the existing consumer scripts.
-- **Providers** (`runner/providers.py`): `HomebrewProvider` (probe + install) and `AptProvider` (read-only probe). Winget/Chocolatey are not implemented yet, so those nodes report UNSUPPORTED.
+- **Providers** (`runner/providers.py`): `HomebrewProvider` (probe + install), `WingetProvider` and `ChocolateyProvider` (probe + install, see [Windows target](windows-target.md#applications)), and `AptProvider` (read-only probe).
 
 ## Kinds are intents; consumers are `(OS, kind)` implementations
 
@@ -44,7 +44,7 @@ Each node in `execution-plan.json` has `id`, `type` (`application` / `configurat
 | snippet group | `config:<kind>s` (for example `config:zsh-profile-snippets`) | `members: [{id, source, order}]`. One node per shell, because the consumer regenerates one loader per shell |
 | readiness | `check:<logical id>` | `check` (`wireguard-path`, `onepassword-session`), `args`, `supported`, `interactive` |
 
-Edges come from the catalog: app `depends_on`, and config/readiness `requires.applications`, `requires.configurations` and `requires.readiness_checks`. Readiness checks are now catalog entries with an explicit `check:` type, and they can have their own `requires`. For example, `wireguard.smb-path` requires `wireguard-tools` plus the `wireguard.talos-tunnel` and `wireguard.endpoint-switch` configurations. Their requirements join the selection closure during resolution.
+Edges come from the catalog: app `depends_on` and `requires_configurations`, and config/readiness `requires.applications`, `requires.configurations` and `requires.readiness_checks`. Readiness checks are now catalog entries with an explicit `check:` type, and they can have their own `requires`. For example, `wireguard.smb-path` requires `wireguard-tools` plus the `wireguard.talos-tunnel` and `wireguard.endpoint-switch` configurations. Their requirements join the selection closure during resolution.
 
 **Ordering**: Kahn's algorithm with a deterministic tie-break (applications, then configurations and readiness checks, then by ID). Cycles across any mix of types fail the build. So do unknown references and conflicts with an explicit exclusion.
 
@@ -62,10 +62,23 @@ One vocabulary for audit and apply:
 | `DRIFT` | Present but differs in a way apply refuses to overwrite (modified managed file, unmanaged file at a managed path, symlink) | no |
 | `BLOCKED` | A prerequisite is not satisfied; names the blocking node(s) and the observed state | no |
 | `UNSUPPORTED` | No mapping/consumer for this platform | no |
-| `MANUAL` | An engineer has to act or check by hand. Either an `https://` manual-install target (not installed by scripts), or an item that is installed but has no cataloged read-only check (for example firefox, rustdesk: "verify manually"). Listed under **Manual review**, not "Needs attention", and does not hold back convergence (operator decision, 2026-12-10). An absent manual install that something depends on still prevents it, because its dependents are BLOCKED | only when installed (`present: true`); a manual-install target blocks |
+| `MANUAL` | An engineer has to act or check by hand. Either an `https://` manual-install target (not installed by scripts) that was not found on disk, or an item that is installed but has neither a cataloged program file nor a usable command ("verify manually"). Listed under **Manual review**, not "Needs attention", and does not hold back convergence (operator decision, 2026-12-10). An absent manual install that something depends on still prevents it, because its dependents are BLOCKED | only when installed (`present: true`); a manual-install target blocks |
 | `FAILED` | Probe or apply errored, or installed-but-verification-failed | no |
 | `SKIPPED` | `--apply --non-interactive`: an interactive node that was needed but not run; the run is not converged. `--audit`: an interactive readiness check that was not tested (`waived: true`); listed under **Skipped**, does not hold back convergence | apply: no; audit: yes |
 | `PLANNED` | Dry run only | — |
+
+## How an application is checked
+
+Operator decision (2026-12-10): the audit checks that an app's program file exists on disk. The package manager's word alone isn't enough, and most desktop apps have no version command.
+
+1. The package manager is asked first. Not installed → MISSING, and nothing else is checked.
+2. If the catalog lists `files`, one of them must exist. None → FAILED, with the paths that were tried. Apply doesn't reinstall an app that the package manager lists, so reinstall it by hand. If the app is installed in another folder, add that path to the catalog.
+3. If there is a `command`, it must succeed.
+4. A file or a command is enough for CONVERGED. With neither, the app is MANUAL.
+
+A manual-install target (Xcode) has no package manager to ask: a file that is found makes it CONVERGED, "installed by hand".
+
+A found file proves that the file is there, **not that the app starts**. The check only looks for the path; it doesn't open or run the file. It is also not a search for apps installed outside the package manager. The code is `find_program_file()` and `probe_application()` in `runner/providers.py`; the field is described in [Catalog format](catalog-format.md).
 
 ## Consumer exit-code contract
 
@@ -77,7 +90,7 @@ Changes to consumers made with this contract:
 - `smb-share-mount.sh`: verify no longer runs the readiness probe (that's its own node now). It reports Keychain + LaunchAgent state and whether the share is currently mounted. Apply still re-runs the live readiness gate immediately before reading credentials.
 - `wireguard-client-tunnel.sh`: verify checks the root-owned config's owner/mode, its non-secret settings sidecar and the boot LaunchDaemon, never the key. Handshake, route and TCP 445 are the `check:wireguard.smb-path` node. `wireguard-endpoint-switch.sh` installs the switch daemon. See [WireGuard tunnel and endpoint switching](wireguard-endpoint-switching.md).
 - `ssh-authorized-keys.sh`: verify checks the file and its permissions. It never reads 1Password, so it can't prove the file contains every vault key. That's why the node is `refresh_on_apply`: every `--apply` re-runs the idempotent merge.
-- Windows `profile-snippets.ps1` / `dispatch.ps1`: same contract. The snippet list is passed base64-encoded so Windows command-line quoting can't mangle it.
+- Windows `profile-snippets.ps1` / `dispatch.ps1`: same contract. The snippet list is passed base64-encoded so Windows command-line quoting can't mangle it. The other Windows consumers follow the same contract; see [Windows target](windows-target.md).
 
 ## Modes
 
@@ -99,7 +112,7 @@ The text report contains: a header (profile, bundle version, revision and build 
 
 ## Interactive and elevated nodes
 
-`config:wireguard.talos-tunnel` (enrollment or migration walkthrough, one `sudo` per install/launchctl operation), `config:wireguard.endpoint-switch` (`sudo` to install the daemon; UAC on Windows) and `check:onepassword.session` (`op signin`: the desktop app's approval prompt locally, the account password over SSH; see below) are marked `interactive`. `--non-interactive` reports them SKIPPED. The runner never runs as root. Elevation stays inside the single operation that needs it.
+`config:wireguard.talos-tunnel` (enrollment or migration walkthrough, one `sudo` per install/launchctl operation), `config:wireguard.endpoint-switch` (`sudo` to install the daemon; UAC on Windows) and `check:onepassword.session` (`op signin`: the desktop app's approval prompt locally, the account password over SSH; see below) are marked `interactive`. `--non-interactive` reports them SKIPPED. On Windows, every item that needs administrator rights prompts through UAC at the desktop. The runner never runs as root. Elevation stays inside the single operation that needs it.
 
 ### 1Password over SSH
 
@@ -151,7 +164,7 @@ Accepted risks: a password session can reach every vault in the account, not onl
 - **Not changed automatically:** the application firewall. "Block all incoming connections" is reported with instructions, because loosening a firewall is an operator decision. Apple-signed `sshd` is otherwise allowed by default. `sshd_config` hardening (for example disabling password authentication) is also not managed yet.
 - **Fallback:** if launchd still doesn't accept connections, the report says to turn on System Settings > General > Sharing > Remote Login. `systemsetup -setremotelogin on` is not used, because on current macOS it requires granting Terminal Full Disk Access.
 - **FileVault (advisory check `filevault.unattended-boot`):** with FileVault on, an unplanned reboot (power cut, crash) stops at the pre-boot unlock screen, so SSH is unavailable until someone unlocks the disk locally. The macOS adapter runs `/usr/bin/fdesetup status` (read-only, no sudo). "FileVault is Off" → CONVERGED. On or encrypting → WARNING, with the advice to use `sudo fdesetup authrestart` for planned remote reboots. Unparseable output or an error → WARNING "could not determine". The node is `advisory: true`: apply never changes it, and any probe failure degrades to WARNING rather than FAILED, so it never blocks remote login or affects the exit code. Changing FileVault is a security decision and is not managed.
-- Windows and Linux list `remote-login` in the catalog but have no consumer yet, so they report UNSUPPORTED.
+- Windows uses the OpenSSH Server capability; see [Windows target](windows-target.md#remote-login). Linux has no consumer yet and reports UNSUPPORTED.
 - **Needs validation on Mack:** the `launchctl enable`/`bootstrap` path and the `socketfilterfw --getblockall` output parsing on the installed macOS version.
 
 ## Power settings (`power.always-on`)
@@ -167,17 +180,18 @@ Kind `power-settings`; the macOS consumer is `platforms/macos/consumers/power-se
 - The settings live in the catalog's `macos:` block. The builder rejects names outside an allowlist (`sleep`, `womp`, `autorestart`, `displaysleep`, `disksleep`, `powernap`, `tcpkeepalive`) and anything but whole numbers; the consumer checks the allowlist again.
 - **verify** (read-only, no sudo) parses `pmset -g`. Any value that differs is MISSING, with each `name have -> want` listed. A setting this Mac doesn't report (for example `womp` on hardware without it) is UNSUPPORTED.
 - **apply** runs one `sudo pmset -a` with only the differing settings and prints each old -> new value, so no existing setting changes silently. It has no prerequisites.
-- Windows and Linux list `power-settings` with no settings and no consumer yet, so they report UNSUPPORTED.
+- Windows uses `powercfg`; see [Windows target](windows-target.md#power). Linux has no settings or consumer yet and reports UNSUPPORTED.
 - **Needs validation on Mack:** `pmset -g` output parsing on the installed macOS version.
 
 ## Pinned apps (`desktop.pinned-apps`)
 
-Kind `pinned-apps` sets the exact, ordered app list of the macOS Dock; Windows (taskbar and Start menu) is cataloged and reports UNSUPPORTED. A different list is MISSING, not DRIFT, because the operator chose an exact list and apply may replace it. It is neither interactive nor elevated. See [Pinned apps](pinned-apps.md).
+Kind `pinned-apps` sets the exact, ordered app list of the macOS Dock, and the taskbar and Start menu layout policies on Windows (elevated, applied at sign-in, with user-made taskbar pins kept). A different list is MISSING, not DRIFT, because the operator chose an exact list and apply may replace it. On macOS it is neither interactive nor elevated. See [Pinned apps](pinned-apps.md).
 
 ## Unsupported / manual / not yet verified
 
-- Windows/Linux package providers: apt is probe-only. Winget/Chocolatey are not implemented, so those nodes report UNSUPPORTED. There's no unmanaged inventory on Windows/Linux yet.
-- `app:xcode` is MANUAL (App Store / developer download).
+- Linux package provider: apt is probe-only, and there's no unmanaged inventory.
+- Windows: nothing has been applied on a real target yet. The list is in [Windows target](windows-target.md#needs-validation-on-the-vm).
+- `app:xcode` is never installed by scripts (App Store / developer download). It is CONVERGED when `/Applications/Xcode.app` is found and MANUAL otherwise.
 - **Needs validation on Mack**: the audit's 1Password test-or-skip prompt over SSH and locally, whether `op whoami` reports a session reliably under desktop-app integration, and the WireGuard handshake/route readiness path (still the verification spike noted in `application-dependencies-and-verification.md`).
 - The Mack identity gate in `platforms/macos/configuremachine.sh` is still specific to the Mack profile.
 
@@ -198,7 +212,10 @@ Kind `pinned-apps` sets the exact, ordered app list of the macOS Dock; Windows (
 
 | Date | OS | Ran | Result |
 |---|---|---|---|
-| 2026-12-10 | Windows 11 (build venv, Git Bash) | Audit test-or-skip for `check:onepassword.session` (JSON schema 3): full suite, validator, `bash -n configuremachine.sh`, Python 3.9 `ast` check. Not yet run on Mack | 147 tests OK (1 skipped); validator PASS |
+| 2026-12-10 | Windows 11 build 26200 (build PC, unelevated) | Program-file check: full suite, validator, Python 3.9 syntax; read-only `winvm` audit of this PC from a trial bundle in a temporary folder | 209 tests OK (1 skipped); validator PASS; the 8 installed apps that now have only a file check were found (Arduino IDE, Docker, .NET 8, Firefox, MiKTeX, Strawberry Perl, Unity Hub, VS Build Tools). The audit showed that Wireshark's old `tshark` command fails because it isn't on PATH, so it uses a file too. Not yet run on Mack or the VM |
+| 2026-12-10 | Windows 11 build 26200 (build PC, unelevated, PowerShell 5.1) | Windows providers, adapter and consumers; 1Password session code shared with macOS: see [Windows target](windows-target.md#test-record) | 197 tests OK (1 skipped); validator PASS |
+| 2026-12-10 | macOS (Mack) | `--apply` and `--audit` run by the operator: 19 CONVERGED, 3 MANUAL, with only the signed-out 1Password check open. After the test-or-skip change the operator reports it "works well"; no output was recorded | Works (operator report) |
+| 2026-12-10 | Windows 11 (build venv, Git Bash) | Audit test-or-skip for `check:onepassword.session` (JSON schema 3): full suite, validator, `bash -n configuremachine.sh`, Python 3.9 `ast` check | 147 tests OK (1 skipped); validator PASS |
 | 2026-12-10 | Windows 11 (build venv, Git Bash) | MANUAL items moved to a **Manual review** section and no longer block `converged` (JSON schema 2); WireGuard client-key record and drift check: full suite, validator, `bash -n` | 133 tests OK (1 skipped); validator PASS |
 | 2026-12-09 | Windows 11 (build venv, Python 3.13) | `op signin` stdout captured in every mode (eval semantics, `#` comments ignored) after Mack's v0.1.10 run hit op's "run eval $(op signin)" refusal: full suite | 125 tests OK |
 | 2026-12-09 | Windows 11 (build venv, Python 3.13) | 1Password over SSH: sign-in mode detection, in-memory session token scoped to `OP_KINDS`, `op signout` via `Adapter.finish()`, `process.interactive_capture_stdout`: full suite, validator, Python 3.9 `ast` check. Not yet run against a real `op` on Mack | 124 tests OK; validator PASS |
@@ -210,6 +227,6 @@ Kind `pinned-apps` sets the exact, ordered app list of the macOS Dock; Windows (
 | 2026-12-09 | Windows 11 | Added `ssh.remote-login` and `power.always-on`, kinds rekeyed as intents with `(OS, kind)` consumers: full suite, validator, `bash -n` on `remote-login.sh`, `power-settings.sh`, `dispatch.sh` | 65 tests OK; validator PASS |
 | 2026-12-09 | Windows 11 (Python 3.13, Git Bash, Windows PowerShell 5.1) | `python -m unittest discover -s distpy/tests -p "test_*.py"`; `python distpy/tests/validate-data.py`; Python 3.9 syntax check (`ast.parse(feature_version=(3, 9))`) of the runner and adapters; Mack bundle build + bundled `--dry-run`; Windows test bundle `--audit` against the live user profile (read-only) | 59 tests OK; validator PASS |
 | 2026-12-09 | macOS (Mack), bundle v0.1.10 over SSH | `--apply`: password sign-in prompt, CONVERGED "password session for this run"; `ssh.authorized_keys` applied from the vault in the same run | 1Password over SSH works |
-| — | macOS (Mack) | **Not yet run.** Pending: `--dry-run`, `--audit`, `--apply --only app:git`, full `--apply`, `--audit` | — |
+| — | macOS (Mack) | **Not yet run:** a reboot test of the tunnel, SSH and the share | — |
 
 The macOS-only consumers (`ssh-config.sh`, `ssh-authorized-keys.sh`, `smb-share-mount.sh`, `wireguard-*.sh`) use BSD `stat` and macOS tooling, so they were only syntax-checked (`bash -n`) on Windows.

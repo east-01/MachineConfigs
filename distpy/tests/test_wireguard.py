@@ -153,17 +153,17 @@ class PlanTests(unittest.TestCase):
         by_id = {node["id"]: node for node in plan_for(profile, "macos")["nodes"]}
         self.assertEqual(by_id["config:wireguard.talos-tunnel"]["args"][3], "10.13.0.0/24")
 
-    def test_windows_plan_switches_and_reports_the_tunnel_as_manual_import(self):
+    def test_windows_plan_enrolls_the_tunnel_before_switching(self):
         profile = {"id": "win", "identity": {"operating_system": "windows"},
                    "configuration_groups": ["wireguard"]}
         by_id = {node["id"]: node for node in plan_for(profile, "windows")["nodes"]}
         switch = by_id["config:wireguard.endpoint-switch"]
         self.assertTrue(switch["supported"])
         self.assertEqual(switch["elevation"], "uac-per-operation")
-        self.assertEqual(switch["depends_on"], ["app:wireguard"])
+        self.assertEqual(switch["depends_on"], ["app:wireguard", "config:wireguard.talos-tunnel"])
         tunnel = by_id["config:wireguard.talos-tunnel"]
-        self.assertFalse(tunnel["supported"])
-        self.assertIn("Import the TalosVPN tunnel", tunnel["detail"])
+        self.assertTrue(tunnel["supported"] and tunnel["interactive"])
+        self.assertEqual(tunnel["args"][0], "TalosVPN")
 
     def test_linux_reports_both_kinds_unsupported(self):
         profile = {"id": "lin", "identity": {"operating_system": "linux"},
@@ -714,6 +714,13 @@ class WindowsWiringTests(unittest.TestCase):
                     "-SwitchCooldownSeconds {7} -VerificationSeconds {8}')")
         self.assertIn(template, installer)
         self.assertIn(template, consumer)
+
+    def test_users_can_read_the_switch_task(self):
+        # Otherwise an unelevated verify reports an installed task as missing.
+        installer = (ROOT / "platforms/windows/wireguard/Install-WireGuardEndpointTask.ps1").read_text(encoding="utf-8")
+        self.assertIn("SetSecurityDescriptor('D:P(A;;FA;;;BA)(A;;FA;;;SY)(A;;FR;;;AU)', 0)", installer)
+        self.assertLess(installer.index("Register-ScheduledTask -TaskName $TaskName -Xml"),
+                        installer.index("SetSecurityDescriptor"))
 
     def test_vendored_switcher_matches_its_origin_when_available(self):
         origin = Path(r"Z:\Prog\Scripts\WindowsConfig\WireGuard")

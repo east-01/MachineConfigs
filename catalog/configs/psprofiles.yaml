@@ -4,40 +4,87 @@ configurations:
     windows:
       source: windows/powershell/profile/kubectl-tools.ps1
       kind: powershell-profile-snippet
+      requires:
+        readiness_checks:
+          - powershell.execution-policy
       order: 10
 
   powershell.history-tools:
     windows:
       source: windows/powershell/profile/history-tools.ps1
       kind: powershell-profile-snippet
+      requires:
+        readiness_checks:
+          - powershell.execution-policy
       order: 20
 
   powershell.bpexec:
     windows:
       source: windows/powershell/profile/bpexec.ps1
       kind: powershell-profile-snippet
+      requires:
+        readiness_checks:
+          - powershell.execution-policy
       order: 30
 
   powershell.watch:
     windows:
       source: windows/powershell/profile/watch.ps1
       kind: powershell-profile-snippet
+      requires:
+        readiness_checks:
+          - powershell.execution-policy
       order: 40
 
   powershell.base64-tools:
     windows:
       source: windows/powershell/profile/base64-tools.ps1
       kind: powershell-profile-snippet
+      requires:
+        readiness_checks:
+          - powershell.execution-policy
       order: 50
 
   powershell.file-editing:
     windows:
       source: windows/powershell/profile/file-editing.ps1
       kind: powershell-profile-snippet
+      requires:
+        readiness_checks:
+          - powershell.execution-policy
       order: 60
 
   powershell.windows-path-tools:
     windows:
       source: windows/powershell/profile/windows-path-tools.ps1
       kind: powershell-profile-snippet
+      requires:
+        readiness_checks:
+          - powershell.execution-policy
       order: 70
+
+  powershell.terminal-tab-identity-table:
+    windows:
+      source: windows/powershell/profile/terminal-tab-identity.table.ps1
+      kind: powershell-profile-snippet
+      requires:
+        readiness_checks:
+          - powershell.execution-policy
+      order: 80
+
+  powershell.terminal-tab-identity:
+    windows:
+      source: windows/powershell/profile/terminal-tab-identity.ps1
+      kind: powershell-profile-snippet
+      requires:
+        readiness_checks:
+          - powershell.execution-policy
+      order: 81
+
+  # Advisory: with the Windows default policy (Restricted) PowerShell refuses
+  # to load the managed profile. Reported as a WARNING; never changed here.
+  powershell.execution-policy:
+    windows:
+      kind: readiness-check
+      check: execution-policy
+      advisory: true

@@ -6,9 +6,9 @@ Every installation joins the `TalosVPN` tunnel and keeps it on the best path. Th
 
 `catalog/configs/wireguard.yaml` defines three entries:
 
-- **`wireguard.talos-tunnel`** (kind `wireguard-client-tunnel`). Its `common:` block holds `tunnel_name: TalosVPN`, `endpoint_host: vpn.wg.emullen.net`, `endpoint_port: 51821`, `allowed_ips: [10.8.0.0/24, 10.13.0.0/24]` and `keepalive_seconds: 25`. Only macOS has a consumer. On Windows the tunnel is imported in the WireGuard app, and the node reports UNSUPPORTED with that note. Linux is UNSUPPORTED.
+- **`wireguard.talos-tunnel`** (kind `wireguard-client-tunnel`). Its `common:` block holds `tunnel_name: TalosVPN`, `endpoint_host: vpn.wg.emullen.net`, `endpoint_port: 51821`, `allowed_ips: [10.8.0.0/24, 10.13.0.0/24]` and `keepalive_seconds: 25`. macOS and Windows have consumers; the Windows one is described in [Windows target](windows-target.md#wireguard-tunnel). Linux is UNSUPPORTED.
 - **`wireguard.endpoint-switch`** (kind `wireguard-endpoint-switch`). It refers to the tunnel through `tunnel: wireguard.talos-tunnel`, which supplies the name, host and port. It sets `lan_endpoint: 192.168.8.10` (Talos direct), `relay_endpoint: 149.28.74.138` (Iris), `probe_address: 10.8.0.10`, `cooldown_seconds: 20` and `verification_seconds: 12`. Consumers exist for macOS and Windows; Linux is UNSUPPORTED.
-- **`wireguard.smb-path`**, the macOS readiness check for SMB. It also refers to the tunnel. It depends on the switch, because without root it reads the switch daemon's peer-state snapshot (see macOS).
+- **`wireguard.smb-path`**, the readiness check for SMB on macOS and Windows. It also refers to the tunnel. On macOS it depends on the switch, because without root it reads the switch daemon's peer-state snapshot (see macOS).
 
 The `wireguard` configuration group contains the tunnel and the switch. Every profile includes it, and the validator enforces this.
 
@@ -123,16 +123,16 @@ The TCP 445 check is unchanged.
 
 `platforms/windows/wireguard/` holds the vendored origin files:
 - `Set-WireGuardEndpoint.ps1`, `Show-WireGuardEndpointStatus.ps1` and `Start-WireGuardEndpointNotifier.js` are unchanged. A test checks that they are byte-identical when Z: is mounted.
-- `Install-WireGuardEndpointTask.ps1` has one change: it takes `-Port`, `-LocalEndpoint`, `-RemoteEndpoint`, `-ProbeAddress`, `-SwitchCooldownSeconds` and `-VerificationSeconds`, and passes them into the SYSTEM task's arguments. The catalog therefore drives every value.
+- `Install-WireGuardEndpointTask.ps1` has two changes. It lets users read the SYSTEM task, because verify runs unelevated and Windows otherwise hides the task from it. It also takes `-Port`, `-LocalEndpoint`, `-RemoteEndpoint`, `-ProbeAddress`, `-SwitchCooldownSeconds` and `-VerificationSeconds`, and passes them into the SYSTEM task's arguments. The catalog therefore drives every value.
 
-The installed tasks and files are unchanged from the origin:
+Otherwise the installed tasks and files match the origin:
 - a SYSTEM task triggered by NetworkProfile 10000/10001, resume and boot
 - a per-user login-status notifier
 - files in `%ProgramData%\WireGuardEndpointSwitch`
 
 **Verify** (`consumers/wireguard-endpoint-switch.ps1`) is unelevated and read-only. Results:
-- The `WireGuardTunnel$TalosVPN` service is missing → MISSING: import the tunnel in the WireGuard app.
-- Either task is missing → MISSING.
+- The `WireGuardTunnel$TalosVPN` service is missing → MISSING. The tunnel configuration is a prerequisite and creates it.
+- Either task is missing → MISSING. A task that exists but is hidden from users (an older installer) is also MISSING, with its own message; apply reinstalls it.
 - The switching task runs as a principal other than SYSTEM → DRIFT.
 - The task arguments differ from the catalog values, or an installed script differs from the bundle by hash → MISSING; apply reinstalls.
 
@@ -140,7 +140,7 @@ The installed tasks and files are unchanged from the origin:
 
 ## Unsupported or manual (reported, never claimed)
 
-- **Windows tunnel creation:** import it in the WireGuard app. The trusted-client firewall rule (`Set-WireGuardClientFirewall.ps1` in the origin) is not managed yet.
+- **Windows:** a tunnel imported by hand is reported as drift and never adopted. The trusted-client firewall rule (`Set-WireGuardClientFirewall.ps1` in the origin) is not managed yet.
 - **Linux:** both kinds report UNSUPPORTED. A NetworkManager dispatcher or a systemd path unit is the future implementation.
 - **Server side:** registering the client public key on the WireGuard server is a manual step shown during enrollment.
 
@@ -152,7 +152,7 @@ The installed tasks and files are unchanged from the origin:
 - **Plan shape:**
   - Mack's order is tunnel → switch → SMB path → SMB.
   - Profile AllowedIPs reach the arguments.
-  - Windows switches with UAC elevation and reports the tunnel as a manual import; Linux is UNSUPPORTED.
+  - Windows manages the tunnel and switches with UAC elevation; Linux is UNSUPPORTED.
   - Only the profile's own OS's requirements join the closure.
 - **Bundle contents.**
 - **The real `endpoint-switch.sh` under Git Bash with fake `wg`/`dig`/`route`/`scutil`/`ping`:**
@@ -184,6 +184,7 @@ The installed tasks and files are unchanged from the origin:
 
 | Date | OS | Ran | Result |
 |---|---|---|---|
+| 2026-12-10 | Windows 11 build 26200 (build PC, unelevated, PowerShell 5.1) | Windows tunnel consumer and task visibility: full suite; `verify` against this PC's hidden task (read-only) now says it is hidden instead of absent. The changed installer was not run | 197 tests OK (1 skipped); validator PASS |
 | 2026-12-10 | macOS (Mack) | After the folder fix: tunnel, endpoint switch CONVERGED; no handshake (0 B received) until the operator corrected the client public key in the server's `wg1.conf` | Fixed on the server side |
 | 2026-12-10 | Windows 11 (build venv, Git Bash) | Client-key record: verify match/drift, apply records the key, apply refuses a config key that differs from the record, missing config with a record refuses re-enrollment, snapshot carries `public_key`; full suite | 133 tests OK (1 skipped) |
 | 2026-12-09 | Windows 11 (build venv, Git Bash) | Support-folder modes: migrate→apply→verify round trip in the fake root (asserts the explicit `install -d -m 755 …/MachineConfigs`); full suite; validator; `bash -n`. The root-only-folder message test needs POSIX permissions and was skipped on NTFS | 127 tests OK (1 skipped); validator PASS |

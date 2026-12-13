@@ -8,7 +8,11 @@ verification:
     macos: null
     linux: null
   arduino-ide:
-    windows: null
+    windows:
+      status: verified
+      files:
+        - '%LOCALAPPDATA%\Programs\Arduino IDE\Arduino IDE.exe'
+      note: Path seen on Windows 11 build 26200 on 2026-12-10.
     macos: null
     linux: null
   armoury-crate:
@@ -54,7 +58,11 @@ verification:
     linux: null
   chrome:
     windows: null
-    macos: null
+    macos:
+      status: verified
+      files:
+        - '/Applications/Google Chrome.app'
+      evidence: https://formulae.brew.sh/cask/google-chrome
     linux: null
   cmake:
     windows:
@@ -78,14 +86,25 @@ verification:
     macos: null
     linux: null
   docker-desktop:
-    windows: null
-    macos: null
+    windows:
+      status: verified
+      files:
+        - '%ProgramFiles%\Docker\Docker\Docker Desktop.exe'
+        - '%LOCALAPPDATA%\Programs\DockerDesktop\Docker Desktop.exe'
+      evidence: https://docs.docker.com/desktop/setup/install/windows-install/
+      note: The all-users path was seen on Windows 11 build 26200 on 2026-12-10; the per-user folder is from the documentation.
+    macos:
+      status: verified
+      files:
+        - '/Applications/Docker.app'
+      evidence: https://formulae.brew.sh/cask/docker-desktop
     linux: null
   dotnet-sdk-8:
     windows:
       status: verified
-      command: dotnet --list-sdks | Select-String '^8\.'
-      evidence: https://learn.microsoft.com/en-us/dotnet/core/install/windows
+      files:
+        - '%ProgramFiles%\dotnet\sdk\8.*\dotnet.dll'
+      note: Path seen on Windows 11 build 26200 on 2026-12-10.
     macos:
       status: verified
       command: dotnet --list-sdks | grep '^8\.'
@@ -107,8 +126,16 @@ verification:
     macos: null
     linux: null
   firefox:
-    windows: null
-    macos: null
+    windows:
+      status: verified
+      files:
+        - '%ProgramFiles%\Mozilla Firefox\firefox.exe'
+      note: Path seen on Windows 11 build 26200 on 2026-12-10.
+    macos:
+      status: verified
+      files:
+        - '/Applications/Firefox.app'
+      evidence: https://formulae.brew.sh/cask/firefox
     linux: null
   freecad:
     windows: null
@@ -175,7 +202,11 @@ verification:
     macos: null
     linux: null
   miktex:
-    windows: null
+    windows:
+      status: verified
+      files:
+        - '%LOCALAPPDATA%\Programs\MiKTeX\miktex\bin\x64\miktex.exe'
+      note: Path seen on Windows 11 build 26200 on 2026-12-10.
     macos: null
     linux: null
   minecraft-launcher:
@@ -217,14 +248,29 @@ verification:
     macos: null
     linux: null
   obsidian:
-    windows: null
-    macos: null
+    windows:
+      status: verified
+      files:
+        - '%LOCALAPPDATA%\Programs\Obsidian\Obsidian.exe'
+      note: Path seen on Windows 11 build 26200 on 2026-12-10.
+    macos:
+      status: verified
+      files:
+        - '/Applications/Obsidian.app'
+      evidence: https://formulae.brew.sh/cask/obsidian
     linux: null
   onepassword:
-    windows: null
+    windows:
+      status: verified
+      command: winget list --id AgileBits.1Password --exact --source winget
+      files:
+        - '%LOCALAPPDATA%\Microsoft\WindowsApps\1Password.exe'
+      evidence: https://learn.microsoft.com/en-us/windows/package-manager/winget/list
     macos:
       status: verified
       command: brew list --cask --versions 1password
+      files:
+        - '/Applications/1Password.app'
       evidence: https://formulae.brew.sh/cask/1password
     linux: null
   onepassword-cli:
@@ -266,8 +312,16 @@ verification:
     macos: null
     linux: null
   rustdesk:
-    windows: null
-    macos: null
+    windows:
+      status: verified
+      files:
+        - '%ProgramFiles%\RustDesk\rustdesk.exe'
+      note: Path seen on Windows 11 build 26200 on 2026-12-10.
+    macos:
+      status: verified
+      files:
+        - '/Applications/RustDesk.app'
+      evidence: https://formulae.brew.sh/cask/rustdesk
     linux: null
   signalrgb:
     windows: null
@@ -278,7 +332,11 @@ verification:
     macos: null
     linux: null
   strawberry-perl:
-    windows: null
+    windows:
+      status: verified
+      files:
+        - 'C:\Strawberry\perl\bin\perl.exe'
+      note: Path seen on Windows 11 build 26200 on 2026-12-10.
     macos: null
     linux: null
   streamlabs:
@@ -290,7 +348,11 @@ verification:
     macos: null
     linux: null
   unity-hub:
-    windows: null
+    windows:
+      status: verified
+      files:
+        - '%ProgramFiles%\Unity Hub\Unity Hub.exe'
+      note: Path seen on Windows 11 build 26200 on 2026-12-10.
     macos: null
     linux: null
   uv:
@@ -307,7 +369,11 @@ verification:
       command: uv --version
       evidence: https://docs.astral.sh/uv/getting-started/installation/
   visual-studio-build-tools:
-    windows: null
+    windows:
+      status: verified
+      files:
+        - '%ProgramFiles(x86)%\Microsoft Visual Studio\2022\BuildTools\Common7\Tools\VsDevCmd.bat'
+      note: Path seen on Windows 11 build 26200 on 2026-12-10.
     macos: null
     linux: null
   vscode:
@@ -348,8 +414,9 @@ verification:
   wireshark:
     windows:
       status: verified
-      command: tshark --version
-      evidence: https://www.wireshark.org/docs/man-pages/tshark.html
+      files:
+        - '%ProgramFiles%\Wireshark\Wireshark.exe'
+      note: Path seen on Windows 11 build 26200 on 2026-12-10. The installer does not add tshark to PATH.
     macos:
       status: verified
       command: tshark --version
@@ -368,5 +435,9 @@ verification:
     linux: null
   xcode:
     windows: null
-    macos: null
+    macos:
+      status: verified
+      files:
+        - '/Applications/Xcode.app'
+      note: Default App Store location, same as in launch-targets.yaml; confirm on Mack.
     linux: null

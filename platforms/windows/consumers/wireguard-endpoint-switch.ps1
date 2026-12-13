@@ -49,15 +49,29 @@ function Get-LastStatus {
     catch { return 'no run recorded yet' }
 }
 
+# Get-ScheduledTask silently omits tasks this user may not read.
+function Test-HiddenTask {
+    try {
+        $scheduler = New-Object -ComObject Schedule.Service
+        $scheduler.Connect()
+        $null = $scheduler.GetFolder('\').GetTask($taskName)
+        return $false
+    }
+    catch { return $_.Exception.HResult -eq [int]0x80070005 }
+}
+
 # Returns the first reason switching is not converged, or $null. Throws
 # 'DRIFT:<message>' for state apply must not overwrite.
 function Get-PendingState {
     $service = Get-Service -Name ('WireGuardTunnel$' + $TunnelName) -ErrorAction SilentlyContinue
     if (-not $service) {
-        return "no WireGuard tunnel service for $TunnelName; import the $TunnelName tunnel in the WireGuard app first."
+        return "no WireGuard tunnel service for $TunnelName; wireguard.talos-tunnel sets it up."
     }
     $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-    if (-not $task) { return "scheduled task '$taskName' is not installed." }
+    if (-not $task) {
+        if (Test-HiddenTask) { return "scheduled task '$taskName' exists but only administrators can see it (an older installer); apply reinstalls it readable." }
+        return "scheduled task '$taskName' is not installed."
+    }
     if ([string]$task.Principal.UserId -notin @('SYSTEM', 'NT AUTHORITY\SYSTEM', 'S-1-5-18')) {
         throw "DRIFT:scheduled task '$taskName' runs as '$($task.Principal.UserId)', not SYSTEM; review it manually."
     }
@@ -91,14 +105,19 @@ if ($pending -like 'no WireGuard tunnel service*') { Stop-Consumer 4 "Unresolved
 
 # One elevated operation: the vendored installer, with the catalog's values.
 $installer = Join-Path $bundleRoot 'Install-WireGuardEndpointTask.ps1'
-$arguments = ('-NoProfile -File "{0}" -TunnelName "{1}" -EndpointHostname "{2}" -Port {3} -LocalEndpoint "{4}" ' +
+# A UAC child does not inherit this process's execution policy; pass it on.
+$arguments = ('-NoProfile -ExecutionPolicy ' + (Get-ExecutionPolicy) + ' -File "{0}" -TunnelName "{1}" -EndpointHostname "{2}" -Port {3} -LocalEndpoint "{4}" ' +
     '-RemoteEndpoint "{5}" -ProbeAddress "{6}" -SwitchCooldownSeconds {7} -VerificationSeconds {8}') -f
     $installer, $TunnelName, $EndpointHostname, $Port, $LocalEndpoint, $RemoteEndpoint, $ProbeAddress,
     $CooldownSeconds, $VerificationSeconds
 $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-Write-Host 'Installing WireGuard endpoint switching; approve the administrator (UAC) prompt.'
+Write-Host 'Installing WireGuard endpoint switching; approve the administrator (UAC) prompt if one appears.'
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$elevated = ([Security.Principal.WindowsPrincipal]$identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 try {
-    $process = Start-Process -FilePath $powershell -ArgumentList $arguments -Verb RunAs -Wait -PassThru
+    # An administrator's SSH session is already elevated and cannot show UAC.
+    $start = if ($elevated) { @{ NoNewWindow = $true } } else { @{ Verb = 'RunAs' } }
+    $process = Start-Process -FilePath $powershell -ArgumentList $arguments @start -Wait -PassThru
 }
 catch { Stop-Consumer 4 "Unresolved: elevation was declined or failed ($($_.Exception.Message))." }
 if ($process.ExitCode -ne 0) { Stop-Consumer 1 "The endpoint-switch installer exited $($process.ExitCode)." }

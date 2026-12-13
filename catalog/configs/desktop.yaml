@@ -11,4 +11,3 @@ configurations:
       kind: pinned-apps
     windows:
       kind: pinned-apps
-      unsupported_note: Taskbar and Start menu pins are not applied on Windows yet; pin apps by hand.

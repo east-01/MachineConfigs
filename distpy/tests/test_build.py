@@ -217,7 +217,7 @@ class SelectionTests(unittest.TestCase):
 
     def test_intent_kinds_report_unsupported_where_no_os_consumer_exists(self):
         configurations, _ = load_configuration_catalogs()
-        for platform in ("linux", "windows"):
+        for platform in ("linux",):
             for config_id, kind in (("ssh.remote-login", "remote-login"),
                                     ("power.always-on", "power-settings")):
                 with self.subTest(platform=platform, config_id=config_id):
@@ -376,7 +376,10 @@ class SelectionTests(unittest.TestCase):
         }
         app_ids, config_ids, _ = resolve_machine_selections(profile)
         self.assertEqual(app_ids, ["chocolatey"])
-        self.assertEqual(config_ids, ["powershell.base64-tools", "powershell.history-tools"])
+        self.assertEqual(config_ids, [
+            "powershell.base64-tools", "powershell.history-tools",
+            "powershell.terminal-tab-identity", "powershell.terminal-tab-identity-table",
+        ])
 
     def test_windows_profile_catalog_and_groups_resolve(self):
         configurations, groups = load_configuration_catalogs()
@@ -389,7 +392,8 @@ class SelectionTests(unittest.TestCase):
         )
         self.assertEqual(
             selected,
-            ["powershell.base64-tools", "powershell.kubectl-tools"],
+            ["powershell.base64-tools", "powershell.kubectl-tools",
+             "powershell.terminal-tab-identity", "powershell.terminal-tab-identity-table"],
         )
         self.assertEqual(
             set(groups["windows-powershell-full-profile"]),
@@ -463,7 +467,8 @@ class SelectionTests(unittest.TestCase):
                 self.assertFalse((payload / "apply-configurations.sh").exists())
                 plan = json.loads((payload / "execution-plan.json").read_text(encoding="utf-8"))
                 self.assertEqual(plan["platform"], platform)
-                self.assertEqual(plan["nodes"][0]["members"][0]["id"], config_id)
+                snippets = next(node for node in plan["nodes"] if node.get("members"))
+                self.assertEqual(snippets["members"][0]["id"], config_id)
                 self.assertTrue((payload / "platforms" / platform / "adapter.py").is_file())
                 self.assertTrue((payload / "platforms/shared/runner/cli.py").is_file())
                 if platform == "linux":

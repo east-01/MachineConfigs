@@ -203,12 +203,21 @@ def load_verification_catalog() -> dict[str, dict]:
     return entries
 
 
+def application_configurations(platform: str | None, definition: dict) -> list[str]:
+    """Configurations an application needs on this OS (for example WSL for Docker)."""
+    required = definition.get("requires_configurations", {})
+    if not isinstance(required, dict) or not all(isinstance(ids, list) for ids in required.values()):
+        raise ValueError("requires_configurations must map an OS to a list of configuration IDs.")
+    return list(required.get(platform, []))
+
+
 EXECUTION_PLAN_SCHEMA_VERSION = 1
 SNIPPET_KINDS = {"bash-profile-snippet", "zsh-profile-snippet", "powershell-profile-snippet"}
-SECRET_BACKED_KINDS = {"ssh-authorized-keys", "smb-share-mount", "wireguard-client-tunnel"}
+SECRET_BACKED_KINDS = {"ssh-authorized-keys", "smb-share-mount", "wireguard-client-tunnel", "remote-shutdown"}
 # Kinds with no payload file to copy into the bundle.
 NO_PAYLOAD_KINDS = SECRET_BACKED_KINDS | {
     "readiness-check", "remote-login", "power-settings", "wireguard-endpoint-switch", "pinned-apps",
+    "strip-onedrive", "wsl",
 }
 PLATFORMS = ("macos", "windows", "linux")
 # Keys a profile's `configuration_settings` may override, per kind. Anything
@@ -220,7 +229,11 @@ OVERRIDABLE_SETTINGS: dict[str, set[str]] = {
     },
     "power-settings": {"settings"},
     "pinned-apps": {"taskbar", "start_menu"},
+    "remote-shutdown": {"allowed_from"},
 }
+# Package managers that are catalog applications themselves. A selected app
+# that installs through one gets it as a prerequisite.
+PROVIDER_APPLICATIONS = {"windows": {"chocolatey": "chocolatey"}}
 # Where each OS can pin apps (`taskbar` is the Dock on macOS).
 PIN_SURFACES = {"macos": ("taskbar",), "windows": ("taskbar", "start_menu")}
 # Launch target formats in catalog/launch-targets.yaml.
@@ -254,19 +267,33 @@ CONSUMERS: dict[tuple[str, str], dict] = {
     ("macos", "pinned-apps"): {},
     ("linux", "bash-profile-snippet"): {},
     ("windows", "powershell-profile-snippet"): {},
+    ("windows", "ssh-authorized-keys"): {
+        "interactive": True, "elevation": "uac-per-operation", "refresh_on_apply": True},
+    ("windows", "ssh-config"): {},
+    ("windows", "smb-share-mount"): {},
+    ("windows", "wireguard-client-tunnel"): {"interactive": True, "elevation": "uac-per-operation"},
+    ("windows", "remote-login"): {"interactive": True, "elevation": "uac-per-operation"},
+    ("windows", "power-settings"): {"interactive": True, "elevation": "uac-per-operation"},
     ("windows", "wireguard-endpoint-switch"): {"interactive": True, "elevation": "uac-per-operation"},
+    ("windows", "pinned-apps"): {"interactive": True, "elevation": "uac-per-operation"},
+    ("windows", "strip-onedrive"): {"interactive": True, "elevation": "uac-per-operation"},
+    ("windows", "wsl"): {"interactive": True, "elevation": "uac-per-operation"},
+    ("windows", "remote-shutdown"): {
+        "interactive": True, "elevation": "uac-per-operation", "refresh_on_apply": True},
 }
 SUPPORTED_CONFIG_KINDS: dict[str, set[str]] = {}
 for (_platform, _kind) in CONSUMERS:
     SUPPORTED_CONFIG_KINDS.setdefault(_platform, set()).add(_kind)
-# Power settings each OS's consumer knows how to set (macOS: pmset names).
+# Power settings each OS's consumer knows how to set (macOS: pmset names;
+# Windows: minutes while plugged in, 0 = never).
 POWER_SETTINGS = {
     "macos": {"sleep", "womp", "autorestart", "displaysleep", "disksleep", "powernap", "tcpkeepalive"},
+    "windows": {"sleep", "hibernate", "displaysleep"},
 }
 SUPPORTED_READINESS_CHECKS = {
     "macos": {"wireguard-path", "onepassword-session", "filevault-unattended-boot"},
     "linux": set(),
-    "windows": set(),
+    "windows": {"wireguard-path", "onepassword-session", "execution-policy"},
 }
 INTERACTIVE_CHECKS = {"onepassword-session"}
 NODE_TYPE_RANK = {"application": 0, "readiness": 1, "configuration": 1}
@@ -310,6 +337,13 @@ def topological_order(nodes: dict[str, dict]) -> list[str]:
         cyclic = sorted(set(nodes) - set(ordered))
         raise ValueError(f"Dependency cycle among: {', '.join(cyclic)}.")
     return ordered
+
+
+def provider_application(platform: str | None, definition: dict) -> str | None:
+    """The catalog application that installs this one's package, if any."""
+    target = definition.get(platform) if platform else None
+    provider = target.split("@", 1)[0] if isinstance(target, str) and "@" in target else None
+    return PROVIDER_APPLICATIONS.get(platform or "", {}).get(provider or "")
 
 
 def application_install_order(app_ids: list[str], applications: dict[str, dict]) -> list[str]:
@@ -388,6 +422,20 @@ def _valid_hostname(value: Any) -> bool:
 def _valid_ipv4(value: Any) -> bool:
     try:
         return isinstance(value, str) and isinstance(ipaddress.ip_address(value), ipaddress.IPv4Address)
+    except ValueError:
+        return False
+
+
+def _valid_address_or_network(value: Any) -> bool:
+    """An IPv4/IPv6 address, or a network in CIDR form with no host bits set."""
+    if not isinstance(value, str) or value != value.strip():
+        return False
+    try:
+        if "/" in value:
+            ipaddress.ip_network(value, strict=True)
+        else:
+            ipaddress.ip_address(value)
+        return True
     except ValueError:
         return False
 
@@ -481,15 +529,16 @@ def pinned_app_lists(platform: str, config_id: str, spec: dict,
 def pinned_apps_args(platform: str, config_id: str, spec: dict) -> list[str]:
     launch_targets = load_launch_targets()
     lists = pinned_app_lists(platform, config_id, spec, launch_targets)
-    if platform != "macos":
-        raise ValueError(f"Configuration kind 'pinned-apps' has no {platform} argument mapping.")
     args = []
-    for app_id in lists["taskbar"]:
-        target = launch_targets[app_id][platform]
-        if target is None:
-            raise ValueError(f"Configuration '{config_id}' pins '{app_id}', whose {platform} "
-                             "launch target is not determined yet.")
-        args.append(f"{app_id}={target.split('@', 1)[1]}")
+    for surface, ids in lists.items():
+        for app_id in ids:
+            target = launch_targets[app_id][platform]
+            if target is None:
+                raise ValueError(f"Configuration '{config_id}' pins '{app_id}', whose {platform} "
+                                 "launch target is not determined yet.")
+            # macOS has one surface and one target type; Windows has two of each.
+            args.append(f"{app_id}={target.split('@', 1)[1]}" if platform == "macos"
+                        else f"{surface}:{app_id}={target}")
     return args
 
 
@@ -535,7 +584,19 @@ def consumer_args(platform: str, config_id: str, spec: dict, config_defs: dict[s
         if not isinstance(section, str):
             raise ValueError(f"Configuration '{config_id}' has an invalid 1Password section.")
         return [source["type"], source["vault"], source["item"], section, source[source_name]]
-    if kind == "remote-login":
+    if kind == "remote-shutdown":
+        account, allowed_from = spec.get("account"), spec.get("allowed_from")
+        if not isinstance(account, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,19}", account):
+            raise ValueError(f"Configuration '{config_id}' needs a lowercase local account name (at most 20 characters).")
+        if (not isinstance(allowed_from, list) or not allowed_from
+                or not all(_valid_address_or_network(value) for value in allowed_from)):
+            raise ValueError(f"Configuration '{config_id}' needs allowed_from: a list of IP addresses or networks.")
+        if not isinstance(source, dict) or source.get("type") != "onepassword-field":
+            raise ValueError(f"Configuration '{config_id}' needs a onepassword-field public key source.")
+        _require_text(source, ("vault", "item", "field"),
+                      f"Configuration '{config_id}' has an incomplete 1Password source.")
+        return [account, ",".join(allowed_from), source["vault"], source["item"], source["field"]]
+    if kind in {"remote-login", "strip-onedrive", "wsl"}:
         return []
     if kind == "pinned-apps":
         return pinned_apps_args(platform, config_id, spec)
@@ -572,8 +633,14 @@ def consumer_args(platform: str, config_id: str, spec: dict, config_defs: dict[s
                 tunnel_name = _tunnel_name_of(f"readiness check {check}", check_spec, platform, config_defs)
         if not isinstance(tunnel_name, str) or not tunnel_name:
             raise ValueError(f"Configuration '{config_id}' has no supported WireGuard readiness check.")
-        return [server, share, source["vault"], source["item"],
+        args = [server, share, source["vault"], source["item"],
                 source["username_field"], source["password_field"], tunnel_name]
+        if platform == "windows":
+            drive = spec.get("drive_letter")
+            if not isinstance(drive, str) or not re.fullmatch(r"[D-Z]", drive):
+                raise ValueError(f"Configuration '{config_id}' needs a Windows drive_letter (D-Z).")
+            args.append(drive)
+        return args
     if kind == "wireguard-client-tunnel":
         # Validate this spec as given (it is the effective, already-merged one).
         tunnel = tunnel_settings(f"configuration {config_id}", config_id, platform,
@@ -624,7 +691,7 @@ def readiness_args(check_id: str, spec: dict, platform: str = "macos",
         ):
             raise ValueError(f"Readiness check '{check_id}' has an invalid WireGuard path definition.")
         return [tunnel_name, target["host"], str(target["tcp_port"]), str(max_age)]
-    if check in ("onepassword-session", "filevault-unattended-boot"):
+    if check in ("onepassword-session", "filevault-unattended-boot", "execution-policy"):
         return []
     raise ValueError(f"Readiness check '{check_id}' has unknown check type '{check}'.")
 
@@ -651,12 +718,19 @@ def build_execution_plan(
             raise ValueError(f"Unknown application '{app_id}'.")
         definition = application_defs[app_id]
         platforms = verification_defs.get(app_id, {})
+        dependencies = list(definition.get("depends_on", []))
+        manager = provider_application(platform, definition)
+        # Selection adds the manager to the closure; it is absent only in partial plans.
+        if manager and manager != app_id and manager in app_ids and manager not in dependencies:
+            dependencies.append(manager)
         nodes[node_id("application", app_id)] = {
             "id": node_id("application", app_id),
             "type": "application",
             "name": app_id,
             "selected_via": list(app_sources.get(app_id, [])),
-            "depends_on": [node_id("application", dep) for dep in definition.get("depends_on", [])],
+            "depends_on": [node_id("application", dep) for dep in dependencies]
+            # Like the manager above, absent only in partial plans.
+            + [f"config-ref:{dep}" for dep in application_configurations(platform, definition) if dep in config_ids],
             "target": definition.get(platform),
             "verification": platforms.get(platform) if isinstance(platforms, dict) else None,
         }
@@ -893,47 +967,48 @@ def resolve_machine_selections_with_sources(
     # Readiness checks are not selected configurations, but their own
     # requirements (for example the tunnel a path check needs) join the closure.
     seen_checks: set[str] = set()
-    while pending_configs:
-        config_id = pending_configs.pop()
-        for platform in walk_platforms:
-            spec = configs[config_id].get(platform)
-            requirements = spec.get("requires", {}) if isinstance(spec, dict) else {}
-            for check_id in requirements.get("readiness_checks", []) if isinstance(requirements, dict) else []:
-                if check_id not in configs:
-                    raise ValueError(f"Configuration '{config_id}' requires unknown readiness check '{check_id}'.")
-                if check_id in config_exclusions:
-                    raise ValueError(f"Required readiness check '{check_id}' is explicitly excluded.")
-                if check_id not in seen_checks:
-                    seen_checks.add(check_id)
-                    pending_configs.append(check_id)
-        for platform in walk_platforms:
-            spec = configs[config_id].get(platform)
-            requirements = spec.get("requires", {}) if isinstance(spec, dict) else {}
-            if not isinstance(requirements, dict):
-                raise ValueError(f"Configuration '{config_id}' has invalid requires.")
-            for app_id in requirements.get("applications", []):
-                if app_id not in applications:
-                    raise ValueError(f"Configuration '{config_id}' requires unknown application '{app_id}'.")
-                if app_id in app_exclusions:
-                    raise ValueError(f"Required application '{app_id}' is explicitly excluded.")
-                reason = f"{'readiness' if config_id in seen_checks else 'configuration'} {config_id}"
-                if app_id not in app_ids:
-                    app_ids.append(app_id)
-                app_sources.setdefault(app_id, [])
-                if reason not in app_sources[app_id]:
-                    app_sources[app_id].append(reason)
-            for dependency in requirements.get("configurations", []):
-                if dependency not in configs:
-                    raise ValueError(f"Configuration '{config_id}' requires unknown configuration '{dependency}'.")
-                if dependency in config_exclusions:
-                    raise ValueError(f"Required configuration '{dependency}' is explicitly excluded.")
-                reason = f"{'readiness' if config_id in seen_checks else 'configuration'} {config_id}"
-                if dependency not in config_ids:
-                    config_ids.append(dependency)
-                    pending_configs.append(dependency)
-                config_sources.setdefault(dependency, [])
-                if reason not in config_sources[dependency]:
-                    config_sources[dependency].append(reason)
+    def close_configurations() -> None:
+        while pending_configs:
+            config_id = pending_configs.pop()
+            for platform in walk_platforms:
+                spec = configs[config_id].get(platform)
+                requirements = spec.get("requires", {}) if isinstance(spec, dict) else {}
+                for check_id in requirements.get("readiness_checks", []) if isinstance(requirements, dict) else []:
+                    if check_id not in configs:
+                        raise ValueError(f"Configuration '{config_id}' requires unknown readiness check '{check_id}'.")
+                    if check_id in config_exclusions:
+                        raise ValueError(f"Required readiness check '{check_id}' is explicitly excluded.")
+                    if check_id not in seen_checks:
+                        seen_checks.add(check_id)
+                        pending_configs.append(check_id)
+            for platform in walk_platforms:
+                spec = configs[config_id].get(platform)
+                requirements = spec.get("requires", {}) if isinstance(spec, dict) else {}
+                if not isinstance(requirements, dict):
+                    raise ValueError(f"Configuration '{config_id}' has invalid requires.")
+                for app_id in requirements.get("applications", []):
+                    if app_id not in applications:
+                        raise ValueError(f"Configuration '{config_id}' requires unknown application '{app_id}'.")
+                    if app_id in app_exclusions:
+                        raise ValueError(f"Required application '{app_id}' is explicitly excluded.")
+                    reason = f"{'readiness' if config_id in seen_checks else 'configuration'} {config_id}"
+                    if app_id not in app_ids:
+                        app_ids.append(app_id)
+                    app_sources.setdefault(app_id, [])
+                    if reason not in app_sources[app_id]:
+                        app_sources[app_id].append(reason)
+                for dependency in requirements.get("configurations", []):
+                    if dependency not in configs:
+                        raise ValueError(f"Configuration '{config_id}' requires unknown configuration '{dependency}'.")
+                    if dependency in config_exclusions:
+                        raise ValueError(f"Required configuration '{dependency}' is explicitly excluded.")
+                    reason = f"{'readiness' if config_id in seen_checks else 'configuration'} {config_id}"
+                    if dependency not in config_ids:
+                        config_ids.append(dependency)
+                        pending_configs.append(dependency)
+                    config_sources.setdefault(dependency, [])
+                    if reason not in config_sources[dependency]:
+                        config_sources[dependency].append(reason)
 
     # Resolve application-to-application dependencies and detect cycles.
     visiting: set[str] = set()
@@ -947,6 +1022,9 @@ def resolve_machine_selections_with_sources(
         dependencies = applications[app_id].get("depends_on", [])
         if not isinstance(dependencies, list):
             raise ValueError(f"Application '{app_id}' has invalid depends_on.")
+        manager = provider_application(target, applications[app_id])
+        if manager and manager != app_id and manager not in dependencies:
+            dependencies = [*dependencies, manager]
         for dependency in dependencies:
             if dependency not in applications:
                 raise ValueError(f"Application '{app_id}' requires unknown application '{dependency}'.")
@@ -961,8 +1039,26 @@ def resolve_machine_selections_with_sources(
             visit_app(dependency)
         visiting.remove(app_id)
         visited.add(app_id)
-    for app_id in list(app_ids):
-        visit_app(app_id)
+    # Configurations can pull in applications and the other way round; repeat
+    # until neither adds anything.
+    while True:
+        close_configurations()
+        for app_id in list(app_ids):
+            visit_app(app_id)
+        for app_id in app_ids:
+            for dependency in application_configurations(target, applications[app_id]):
+                if dependency not in configs:
+                    raise ValueError(f"Application '{app_id}' requires unknown configuration '{dependency}'.")
+                if dependency in config_exclusions:
+                    raise ValueError(f"Required configuration '{dependency}' is explicitly excluded.")
+                if dependency not in config_ids:
+                    config_ids.append(dependency)
+                    pending_configs.append(dependency)
+                reasons = config_sources.setdefault(dependency, [])
+                if f"application {app_id}" not in reasons:
+                    reasons.append(f"application {app_id}")
+        if not pending_configs:
+            break
     app_ids.sort()
     config_ids.sort()
     return app_ids, config_ids, configs, app_sources, config_sources
@@ -1175,7 +1271,7 @@ def copy_bundle_sources(
             ROOT / "platforms" / "windows" / "configuremachine.ps1",
             payload / "configuremachine.ps1",
         )
-        command = f".\\configuremachine.ps1 -Profile {profile_id}"
+        command = f"{WINDOWS_RUN} -Profile {profile_id}"
         first_run, audit_run, apply_run = (
             f"{command} -DryRun", f"{command} -Audit", f"{command} -Apply"
         )
@@ -1210,7 +1306,8 @@ This archive contains an expanded configuration bundle for the selected profile.
 Review the profile, `BUILD-MANIFEST.json` and `execution-plan.json` before running it.
 
 The bundle directory is intended to be installed as `~/mcfg` on Unix-like
-systems, or extracted to a reviewed directory on Windows. Prerequisite and
+systems and as `mcfg` in the user profile on Windows; run the commands below
+from the home directory. Prerequisite and
 machine identity checks always run first. Bootstrap-only:
 
 ```text
@@ -1323,56 +1420,52 @@ ConvertTo-Json -InputObject $items -Compress
     return [{"root": str(path), "label": path.name, "disk": "mounted", "size": ""} for path in candidates]
 
 
-def render_usb_installer(
-    archive_name: str, expected_hash: str, platform: str, profile_id: str,
-    architecture: str,
-) -> tuple[str, str]:
-    if not re.fullmatch(r"[A-Za-z0-9_-]+", profile_id):
-        raise ValueError("Profile ID contains unsupported characters.")
-    if not re.fullmatch(r"[A-Za-z0-9._-]+\.tar\.gz", archive_name):
-        raise ValueError("Archive filename contains unsupported characters.")
-    if not re.fullmatch(r"[0-9a-f]{64}", expected_hash):
-        raise ValueError("Invalid expected SHA-256.")
+# How to start the Windows configurator from the home directory. RemoteSigned
+# applies to this one process: a fresh Windows blocks all scripts, and the
+# machine's own execution policy is never changed.
+WINDOWS_RUN = r"powershell -NoProfile -ExecutionPolicy RemoteSigned -File mcfg\configuremachine.ps1"
+ARCHITECTURE_ALIASES = {
+    "arm64": "arm64", "aarch64": "arm64",
+    "x64": "x64", "amd64": "x64", "x86_64": "x64",
+    "x86": "x86", "i386": "x86", "i686": "x86",
+}
 
-    version_match = re.search(r"-v(\d+)\.(\d+)\.(\d+)\.tar\.gz$", archive_name)
-    if not version_match:
-        raise ValueError("Archive filename does not contain a semantic version.")
-    major, minor, patch = version_match.groups()
-    version_label = f"{minor}-{patch}" if major == "0" else f"{major}-{minor}-{patch}"
-    architecture_aliases = {
-        "arm64": "arm64", "aarch64": "arm64",
-        "x64": "x64", "amd64": "x64", "x86_64": "x64",
-        "x86": "x86", "i386": "x86", "i686": "x86",
-    }
-    expected_arch = architecture_aliases.get(architecture.lower())
-    if expected_arch is None:
-        raise ValueError(f"Unsupported target architecture for USB installation: {architecture}")
-    if platform == "windows":
-        script = f"""[CmdletBinding()]
+
+def render_windows_installer(archive_name: str, expected_hash: str, expected_arch: str,
+                             profile_id: str, remove_upload: bool = False) -> str:
+    """PowerShell that verifies and installs an archive lying next to it.
+
+    Used from USB media and, with remove_upload, as the uploaded half of SCP
+    delivery. The caller validates every value.
+    """
+    cleanup = """    Remove-Item -LiteralPath $archive, $PSCommandPath -Force -ErrorAction SilentlyContinue
+""" if remove_upload else ""
+    return f"""[CmdletBinding()]
+param()
 $ErrorActionPreference = 'Stop'
-$usbRoot = $PSScriptRoot
-$archive = Join-Path $usbRoot '{archive_name}'
-$expectedHash = '{expected_hash}'
-$actualHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-if ($actualHash -ne $expectedHash) {{ throw 'Archive checksum mismatch.' }}
-if ($env:OS -ne 'Windows_NT') {{ throw 'This installer requires Windows; no changes were made.' }}
-$reportedArch = if ($env:PROCESSOR_ARCHITEW6432) {{ $env:PROCESSOR_ARCHITEW6432 }} else {{ $env:PROCESSOR_ARCHITECTURE }}
-$actualArch = switch ($reportedArch.ToUpperInvariant()) {{
-    'AMD64' {{ 'x64' }}
-    'ARM64' {{ 'arm64' }}
-    'X86' {{ 'x86' }}
-    default {{ $reportedArch.ToLowerInvariant() }}
-}}
-if ($actualArch -ne '{expected_arch}') {{ throw "This bundle requires {expected_arch}; detected $actualArch. No changes were made." }}
-$homePath = [Environment]::GetFolderPath('UserProfile')
+$archive = Join-Path $PSScriptRoot '{archive_name}'
+$homePath = $env:USERPROFILE
 $destination = Join-Path $homePath 'mcfg'
 $stage = Join-Path $homePath ('.mcfg-stage-' + [guid]::NewGuid().ToString('N'))
 $backup = Join-Path $homePath ('mcfg.previous-' + [guid]::NewGuid().ToString('N'))
 $oldMoved = $false
 try {{
+    $expectedHash = '{expected_hash}'
+    $actualHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actualHash -ne $expectedHash) {{ throw 'Archive checksum mismatch.' }}
+    if ($env:OS -ne 'Windows_NT') {{ throw 'This installer requires Windows; no changes were made.' }}
+    $reportedArch = if ($env:PROCESSOR_ARCHITEW6432) {{ $env:PROCESSOR_ARCHITEW6432 }} else {{ $env:PROCESSOR_ARCHITECTURE }}
+    $actualArch = switch ($reportedArch.ToUpperInvariant()) {{
+        'AMD64' {{ 'x64' }}
+        'ARM64' {{ 'arm64' }}
+        'X86' {{ 'x86' }}
+        default {{ $reportedArch.ToLowerInvariant() }}
+    }}
+    if ($actualArch -ne '{expected_arch}') {{ throw "This bundle requires {expected_arch}; detected $actualArch. No changes were made." }}
     New-Item -ItemType Directory -Path $stage | Out-Null
-    & tar.exe -xzf $archive -C $stage
-    if ($LASTEXITCODE -ne 0) {{ throw 'Could not extract the USB distribution.' }}
+    # Windows' own tar: with Git on PATH, `tar` may be GNU tar, which reads C: as a host.
+    & "$env:SystemRoot\\System32\\tar.exe" -xzf $archive -C $stage
+    if ($LASTEXITCODE -ne 0) {{ throw 'Could not extract the distribution.' }}
     if (-not (Test-Path -LiteralPath (Join-Path $stage 'BUILD-MANIFEST.json') -PathType Leaf) -or
         -not (Test-Path -LiteralPath (Join-Path $stage 'configuremachine.ps1') -PathType Leaf)) {{
         throw 'Archive is missing the Windows runner or build manifest.'
@@ -1392,12 +1485,35 @@ try {{
     }}
     throw
 }} finally {{
-    if (Test-Path -LiteralPath $stage) {{ Remove-Item -LiteralPath $stage -Recurse -Force }}
+{cleanup}    if (Test-Path -LiteralPath $stage) {{ Remove-Item -LiteralPath $stage -Recurse -Force }}
 }}
 Write-Output "Installed and checksum-verified to $destination. Configuration was not run."
 if ($oldMoved) {{ Write-Output "Previous directory retained at $backup." }}
-        Write-Output "Review the bundle, then run: .\\configuremachine.ps1 -Profile {profile_id} -DryRun"
+Write-Output 'Review the bundle, then run: {WINDOWS_RUN} -Profile {profile_id} -DryRun'
 """
+
+
+def render_usb_installer(
+    archive_name: str, expected_hash: str, platform: str, profile_id: str,
+    architecture: str,
+) -> tuple[str, str]:
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", profile_id):
+        raise ValueError("Profile ID contains unsupported characters.")
+    if not re.fullmatch(r"[A-Za-z0-9._-]+\.tar\.gz", archive_name):
+        raise ValueError("Archive filename contains unsupported characters.")
+    if not re.fullmatch(r"[0-9a-f]{64}", expected_hash):
+        raise ValueError("Invalid expected SHA-256.")
+
+    version_match = re.search(r"-v(\d+)\.(\d+)\.(\d+)\.tar\.gz$", archive_name)
+    if not version_match:
+        raise ValueError("Archive filename does not contain a semantic version.")
+    major, minor, patch = version_match.groups()
+    version_label = f"{minor}-{patch}" if major == "0" else f"{major}-{minor}-{patch}"
+    expected_arch = ARCHITECTURE_ALIASES.get(architecture.lower())
+    if expected_arch is None:
+        raise ValueError(f"Unsupported target architecture for USB installation: {architecture}")
+    if platform == "windows":
+        script = render_windows_installer(archive_name, expected_hash, expected_arch, profile_id)
         return f"install{version_label}.ps1", script
 
     if platform not in {"macos", "linux"}:
@@ -1568,7 +1684,7 @@ def deliver_usb(
     return str(destination_root)
 
 
-def remote_run_commands(target: str, profile_id: str) -> list[str]:
+def remote_run_commands(target: str, profile_id: str, platform: str = "macos") -> list[str]:
     """Commands that ssh into the target and run the delivered configurator.
 
     `-t` gives the remote run a terminal, so sudo, `op signin` and the
@@ -1579,6 +1695,9 @@ def remote_run_commands(target: str, profile_id: str) -> list[str]:
         raise ValueError("SSH target contains unsupported characters.")
     if not re.fullmatch(r"[A-Za-z0-9._-]+", profile_id):
         raise ValueError("Profile ID contains unsupported characters.")
+    if platform == "windows":
+        # An SSH session starts in the home directory, in cmd or PowerShell.
+        return [f"ssh -t {target} '{WINDOWS_RUN} -Profile {profile_id} -{mode}'" for mode in ("Apply", "Audit")]
     return [
         f"ssh -t {target} 'bash ~/mcfg/configuremachine.sh --profile {profile_id} --{mode}'"
         for mode in ("apply", "audit")
@@ -1586,21 +1705,30 @@ def remote_run_commands(target: str, profile_id: str) -> list[str]:
 
 
 def deliver_scp(archive: Path, expected_hash: str, target: str | None,
-                profile_id: str = "mack") -> str:
+                profile_id: str = "mack", platform: str = "macos", architecture: str = "arm64",
+                non_interactive: bool = False) -> str:
     target = target or Prompt.ask("SSH host (configured alias or user@host)")
     if not re.fullmatch(r"[A-Za-z0-9._@:-]+", target):
         raise ValueError("SSH target contains unsupported characters.")
-    run_commands = remote_run_commands(target, profile_id)
+    run_commands = remote_run_commands(target, profile_id, platform)
     if not re.fullmatch(r"[0-9a-f]{64}", expected_hash):
         raise ValueError("Invalid expected SHA-256.")
     if not re.fullmatch(r"[A-Za-z0-9._-]+\.tar\.gz", archive.name):
         raise ValueError("Archive filename contains unsupported characters.")
 
+    # BatchMode forbids every prompt: password, key passphrase and new host key.
+    # A fresh target has no authorized key yet, so only automation sets it.
     ssh_options = [
-        "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+        "-o", f"BatchMode={'yes' if non_interactive else 'no'}", "-o", "ConnectTimeout=10",
         "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3",
     ]
     token = uuid.uuid4().hex
+    if not non_interactive:
+        CONSOLE.print("Without an SSH key on the target, ssh asks for your password twice: to upload, then to install.")
+    if platform == "windows":
+        _scp_install_windows(archive, expected_hash, target, profile_id, architecture, ssh_options, token)
+        _print_scp_result(target, run_commands, "A previous directory, if any, was retained (named above).")
+        return target
     upload_name = f".mcfg-upload-{token}.tar.gz"
     backup_name = f"mcfg.previous-{token}"
     remote_archive = f"{target}:~/{upload_name}"
@@ -1631,13 +1759,45 @@ def deliver_scp(archive: Path, expected_hash: str, target: str | None,
         'exit 6; fi'
     )
     subprocess.run(["ssh", *ssh_options, target, remote_command], check=True)
+    _print_scp_result(target, run_commands,
+                      f"The previous directory, if any, was retained as ~/{backup_name}.")
+    return target
+
+
+def _scp_install_windows(archive: Path, expected_hash: str, target: str, profile_id: str,
+                         architecture: str, ssh_options: list[str], token: str) -> None:
+    """Upload the archive and its installer, then run the installer.
+
+    The remote shell may be cmd or PowerShell, so the remote command is one
+    plain `powershell -File`. The installer deletes both uploads when it ends.
+    Uploads use a home-relative name: Windows OpenSSH may not expand `~`.
+    """
+    expected_arch = ARCHITECTURE_ALIASES.get(architecture.lower())
+    if expected_arch is None:
+        raise ValueError(f"Unsupported target architecture for SCP delivery: {architecture}")
+    archive_name, installer_name = f".mcfg-upload-{token}.tar.gz", f".mcfg-install-{token}.ps1"
+    with tempfile.TemporaryDirectory(prefix="mcfg-scp-") as folder:
+        installer = Path(folder) / installer_name
+        installer.write_text(
+            render_windows_installer(archive_name, expected_hash, expected_arch, profile_id, remove_upload=True),
+            encoding="ascii", newline="\n")
+        # Both files in one connection, so a password is asked for only once.
+        upload = Path(folder) / archive_name
+        shutil.copyfile(archive, upload)
+        subprocess.run(["scp", *ssh_options, str(upload), str(installer), f"{target}:."], check=True)
+    subprocess.run(
+        ["ssh", *ssh_options, target,
+         f"powershell -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File {installer_name}"],
+        check=True)
+
+
+def _print_scp_result(target: str, run_commands: list[str], kept: str) -> None:
     CONSOLE.print(f"[green]Installed and checksum-verified:[/] {target}:~/mcfg")
-    CONSOLE.print(f"The previous directory, if any, was retained as ~/{backup_name}.")
+    CONSOLE.print(kept)
     CONSOLE.print("Configuration was not run. To run it on the target from here:")
     CONSOLE.print(f"  {run_commands[0]}", soft_wrap=True, markup=False, highlight=False)
     CONSOLE.print("Read-only report only:")
     CONSOLE.print(f"  {run_commands[1]}", soft_wrap=True, markup=False, highlight=False)
-    return target
 
 
 def repeat_build_command(
@@ -1773,8 +1933,6 @@ def main() -> int:
             raise ValueError("--usb-drive is required for non-interactive USB delivery.")
         if args.non_interactive and delivery == "scp" and not args.ssh_target:
             raise ValueError("--ssh-target is required for non-interactive SCP delivery.")
-        if delivery == "scp" and platform != "macos":
-            raise ValueError("SCP delivery is currently supported only for macOS targets.")
 
         CONSOLE.print(Panel.fit(
             f"Profile: [bold]{profile_id}[/]\nTarget: [bold]{platform}/{architecture}[/]\n"
@@ -1873,7 +2031,9 @@ def main() -> int:
                 architecture,
             )
         elif delivery == "scp":
-            ssh_target_for_repeat = deliver_scp(archive, archive_hash, args.ssh_target, profile_id)
+            ssh_target_for_repeat = deliver_scp(
+                archive, archive_hash, args.ssh_target, profile_id, platform, architecture,
+                args.non_interactive)
         else:
             CONSOLE.print(f"Build complete. Distribution directory: {build_dir}")
         CONSOLE.print("Repeat this build from the repository root:")

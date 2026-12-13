@@ -12,7 +12,8 @@
     "application_excludes": {"type": "array", "items": {"type": "string"}},
     "configuration_groups": {"type": "array", "items": {"type": "string"}},
     "configuration_includes": {"type": "array", "items": {"type": "string"}},
-    "configuration_excludes": {"type": "array", "items": {"type": "string"}}
+    "configuration_excludes": {"type": "array", "items": {"type": "string"}},
+    "test_profile_for": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}, "minItems": 1, "uniqueItems": true}], "description": "Marks a test profile: it selects only this configuration, or these configurations (plus what they require), and skips the baseline groups."}
   },
   "not": {"anyOf": [{"required": ["roles"]}, {"required": ["modules"]}]},
   "additionalProperties": true

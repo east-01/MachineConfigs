@@ -1,0 +1,153 @@
+"""1Password CLI session handling shared by the macOS and Windows adapters."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import sys
+from typing import Dict, Optional
+
+from . import process
+from .model import CONVERGED, FAILED, MISSING, Result
+
+# Consumers that read 1Password items. Only these (and the runner's own `op`
+# checks) receive the run's 1Password session. Must equal the builder's
+# SECRET_BACKED_KINDS (a test checks this).
+OP_KINDS = {"ssh-authorized-keys", "smb-share-mount", "wireguard-client-tunnel", "remote-shutdown"}
+OP_MODES = ("app", "manual")
+POSIX_SESSION_LINE = re.compile(r'^export (OP_SESSION_[A-Za-z0-9_]+)="([A-Za-z0-9_-]+)"$')
+# PowerShell, cmd or POSIX form, depending on the shell `op` believes it is in.
+# op 2.43 on Windows appends its help on the same line after the assignment:
+#   $env:OP_SESSION_x="token"; # This command is meant to be used with ...
+# so a trailing `# comment` is allowed; any other text after it is not.
+WINDOWS_SESSION_LINE = re.compile(
+    r'^(?:\$env:|set |export )(OP_SESSION_[A-Za-z0-9_]+) ?= ?"?([A-Za-z0-9_-]+)"?;?(?:\s*#.*)?$',
+    re.IGNORECASE)
+OP_ACCOUNT_ADD_HINT = "op account add --address my.1password.com --email <your 1Password email>"
+
+
+def detect_op_mode(environ=None) -> str:
+    """'app' (desktop-app integration) locally, 'manual' (password) over SSH.
+
+    The 1Password desktop app is reachable only from the logged-in GUI
+    session; an SSH login cannot use it. MCFG_OP_SIGNIN overrides detection.
+    """
+    environ = os.environ if environ is None else environ
+    override = environ.get("MCFG_OP_SIGNIN", "").strip().lower()
+    if override:
+        return override  # validated where it is used, so a typo is reported
+    return "manual" if environ.get("SSH_CONNECTION") or environ.get("SSH_TTY") else "app"
+
+
+class OnePasswordSession:
+    """Adapter mixin. Call init_onepassword() from the adapter's __init__."""
+
+    session_line = POSIX_SESSION_LINE
+    comment_prefixes = ("#",)
+
+    def init_onepassword(self) -> None:
+        self.op_mode = detect_op_mode()
+        # Run-scoped 1Password session for password sign-in (manual mode):
+        # memory only, never in argv, details, reports or logs.
+        self._op_env: Dict[str, str] = {}
+
+    def _op_base_env(self) -> Dict[str, str]:
+        # Keep `op` from trying the unreachable desktop app; only for the
+        # runner's own child processes, never the operator's shell.
+        return {"OP_BIOMETRIC_UNLOCK_ENABLED": "false"} if self.op_mode == "manual" else {}
+
+    def op_env(self) -> Dict[str, str]:
+        return {**self._op_base_env(), **self._op_env}
+
+    def _consumer_env(self, node: dict) -> Optional[Dict[str, str]]:
+        return (self.op_env() or None) if node.get("kind") in OP_KINDS else None
+
+    def _op_has_account(self, op: str) -> bool:
+        code, stdout, _ = process.capture([op, "account", "list", "--format", "json"],
+                                          env=self.op_env(), timeout=30)
+        if code != 0:
+            return False
+        try:
+            return bool(json.loads(stdout or "[]"))
+        except ValueError:
+            return False
+
+    def finish(self) -> None:
+        """End the password-sign-in session so the token is useless after the run."""
+        if not self._op_env:
+            return
+        op = shutil.which("op")
+        if op:
+            process.capture([op, "signout"], env=self.op_env(), timeout=30)
+        self._op_env.clear()
+
+    def _probe_op_session(self) -> Result:
+        if self.op_mode not in OP_MODES:
+            return Result(FAILED, f"MCFG_OP_SIGNIN must be 'app' or 'manual', not '{self.op_mode}'")
+        op = shutil.which("op")
+        if not op:
+            return Result(MISSING, "1Password CLI (op) is not installed")
+        if self.op_mode == "manual" and not self._op_has_account(op):
+            return Result(
+                MISSING,
+                "this session cannot use the 1Password desktop app (SSH) and no account is set up "
+                f"for password sign-in; run once by hand: {OP_ACCOUNT_ADD_HINT}",
+            )
+        # `op whoami` reports the session only; it reads no vault items.
+        code, _, _ = process.capture([op, "whoami"], env=self.op_env(), timeout=30)
+        if code == 0:
+            how = "password session for this run" if self._op_env else (
+                "desktop-app integration" if self.op_mode == "app" else "existing session")
+            return Result(CONVERGED, f"1Password CLI is signed in ({how})")
+        if self.op_mode == "manual":
+            return Result(
+                MISSING,
+                "1Password CLI is not signed in; over SSH --apply asks for your 1Password password "
+                "once and keeps the session in memory for this run only (signed out at the end)",
+            )
+        return Result(
+            MISSING,
+            "1Password CLI is not signed in; unlock 1Password and enable "
+            "Settings > Developer > Integrate with 1Password CLI",
+        )
+
+    def live_test(self, node: dict) -> Optional[Result]:
+        # Signing in changes no machine state; finish() ends a password session.
+        return self.apply_readiness(node) if node.get("check") == "onepassword-session" else None
+
+    def apply_readiness(self, node: dict) -> Optional[Result]:
+        # Other checks (for example the WireGuard path) have no safe automatic remediation.
+        return self._sign_in_op() if node.get("check") == "onepassword-session" else None
+
+    def _sign_in_op(self) -> Optional[Result]:
+        op = shutil.which("op")
+        if not op or self.op_mode not in OP_MODES:
+            return None
+        if self.op_mode == "manual":
+            if not self._op_has_account(op):
+                # Adding an account is a lasting change: left to the operator.
+                return Result(MISSING, f"no account is set up for password sign-in; run once by hand: "
+                                       f"{OP_ACCOUNT_ADD_HINT}")
+            print("Signing in to 1Password with your account password (the desktop app is "
+                  "unreachable over SSH). The session is kept in memory for this run only.",
+                  file=sys.stderr, flush=True)
+        # The runner's equivalent of `eval $(op signin)`: prompts stay on the
+        # terminal, stdout is captured. `op signin` refuses to print a
+        # session to a terminal, so stdout is never left on the TTY.
+        code, stdout = process.interactive_capture_stdout([op, "signin"], env=self.op_env())
+        # Like the shell under eval, ignore blank and comment lines.
+        lines = [line.strip() for line in stdout.splitlines()
+                 if line.strip() and not line.strip().startswith(self.comment_prefixes)]
+        sessions = [match for match in (self.session_line.match(line) for line in lines) if match]
+        del stdout
+        if code != 0:
+            return Result(MISSING, "1Password sign-in was not completed")
+        if len(sessions) == 1 and len(lines) == 1:
+            name, token = sessions[0].group(1), sessions[0].group(2)
+            self._op_env = {name: token}
+            return Result(CONVERGED, "signed in for this run")
+        if not lines and self.op_mode == "app":
+            # Desktop-app integration: the app holds the session, nothing to keep.
+            return Result(CONVERGED, "signed in")
+        return Result(MISSING, "1Password sign-in did not return a session")

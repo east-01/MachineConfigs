@@ -78,15 +78,30 @@ function Write-AtomicText {
             if (($existing.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
                 Stop-Consumer 5 "Refusing symlinked/reparse-point managed file: $Path"
             }
-            $acl = Get-Acl -LiteralPath $Path
-            Set-Acl -LiteralPath $temp -AclObject $acl
-            [IO.File]::Replace($temp, $Path, $null)
+            # Copy only the access list. The owner stays the writing user: a
+            # standard user cannot set another owner, such as Administrators on a
+            # profile that an elevated process created.
+            $access = (Get-Acl -LiteralPath $Path).GetSecurityDescriptorSddlForm('Access')
+            $tempAcl = New-Object Security.AccessControl.FileSecurity
+            $tempAcl.SetSecurityDescriptorSddlForm($access, 'Access')
+            [IO.File]::SetAccessControl($temp, $tempAcl)
+            # [NullString]: Windows PowerShell passes $null to .NET as '', which
+            # File.Replace rejects as "The path is not of a legal form".
+            [IO.File]::Replace($temp, $Path, [NullString]::Value)
         } else {
             [IO.File]::Move($temp, $Path)
         }
     } finally {
         if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force }
     }
+}
+
+# ReadLines piped to Select-Object -First leaves the file open, and a later
+# File.Replace of it then fails; read the first line and close the file.
+function Get-FirstLine {
+    param([string]$Path)
+    $reader = [IO.StreamReader]::new($Path)
+    try { $reader.ReadLine() } finally { $reader.Dispose() }
 }
 
 function Add-ManagedProfileHook {
@@ -156,7 +171,7 @@ if ($Mode -eq 'verify') {
         }
     }
     if (Test-Path -LiteralPath $loader -PathType Leaf) {
-        $firstLine = [IO.File]::ReadLines($loader) | Select-Object -First 1
+        $firstLine = Get-FirstLine -Path $loader
         if ($firstLine -ne $managedLoaderHeader) {
             Stop-Consumer 5 'Drift: an unmanaged file occupies the MachineConfigs PowerShell loader path.'
         }
@@ -211,11 +226,13 @@ foreach ($snippet in $Snippets) {
 
 $expectedLoader = Get-ExpectedLoader -Entries $Snippets
 if (Test-Path -LiteralPath $loader) {
-    $firstLine = [IO.File]::ReadLines($loader) | Select-Object -First 1
+    $firstLine = Get-FirstLine -Path $loader
     if ($firstLine -ne $managedLoaderHeader) {
         Stop-Consumer 5 'Refusing to overwrite an unmanaged PowerShell loader.'
     }
 }
-Write-AtomicText -Path $loader -Text $expectedLoader -Encoding (New-Object System.Text.UTF8Encoding($false))
+if (-not (Test-Path -LiteralPath $loader -PathType Leaf) -or [IO.File]::ReadAllText($loader) -ne $expectedLoader) {
+    Write-AtomicText -Path $loader -Text $expectedLoader -Encoding (New-Object System.Text.UTF8Encoding($false))
+}
 Add-ManagedProfileHook
 Write-Output 'Applied selected PowerShell snippets; unselected snippet files were retained.'

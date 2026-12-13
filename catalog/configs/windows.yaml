@@ -1,0 +1,13 @@
+schema_version: 1
+configurations:
+  # Uninstall OneDrive and block its file sync by policy. The one configuration
+  # that removes software: selecting it is the authorization. Files are never
+  # deleted. See docs/specs/windows-target.md, "OneDrive removal".
+  windows.strip-onedrive:
+    windows:
+      kind: strip-onedrive
+  # WSL 2 without a Linux distribution. Not selected by hand: the applications
+  # that need it name it in `requires_configurations`.
+  windows.wsl:
+    windows:
+      kind: wsl

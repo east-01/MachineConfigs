@@ -2,6 +2,8 @@
 
 A snapshot of structure, outstanding work and improvements at bundle v0.1.11. It comes from reading the code and docs, the test suite on Windows 11, and the operator's `--audit` output from Mack. Findings are reported here, not fixed.
 
+**Update, later on 2026-12-10:** items 1–4 under "Must fix before the Windows VM" and the profile validation gap (improvement 5) are done; see [Windows target](specs/windows-target.md). Python still has to be installed by hand first (item 5), and the runbook says how. The folder is now a git repository (improvement 1). The stale runbook and the execution spec's Mack row are corrected. Firefox, RustDesk and Xcode are now checked by their program file. The other findings are still open.
+
 ## Where it stands
 
 - **Structure is sound.** Profiles and catalogs feed `distpy/build.py`, which emits one ordered `execution-plan.json`. A shared runner walks it through a per-OS adapter and consumer scripts. Intent, provider IDs and OS code are kept apart, as `AGENTS.md` asks.

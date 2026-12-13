@@ -9,7 +9,7 @@ Kind `pinned-apps` (configuration `desktop.pinned-apps`) says which apps a machi
 | `taskbar` | Dock, app side | Taskbar |
 | `start_menu` | none; a build error | Start menu pins |
 
-**Status:** macOS is implemented but not yet run on Mack. Windows is cataloged and validated at build time, and reports UNSUPPORTED until its consumer is written. Linux has no definition.
+**Status:** macOS is implemented, and the operator reports that it works on Mack. Windows is implemented and tested on the build PC, but its policies have not been applied on a real machine yet. Linux has no definition.
 
 ## Where each part lives
 
@@ -35,7 +35,7 @@ An entry is keyed by an application ID, or by an ID for an app that ships with t
 | `aumid` | Windows | AppUserModelID, as listed by `Get-StartApps` |
 | `link` | Windows | Path of a `.lnk` shortcut; may start with an environment variable such as `%ALLUSERSPROFILE%` |
 
-Every Windows value is `null` today. Capture them from the real VM; don't guess them.
+The Windows values were read with `Get-StartApps` on Windows 11 build 26200. Confirm them on the VM. Chrome's ID belonged to one per-user installation, so it stays `null`.
 
 ## Build-time rules
 
@@ -61,14 +61,26 @@ Every Windows value is `null` today. Capture them from the real VM; don't guess 
 - It refuses to run as root, which would edit the wrong user's Dock.
 - **Undo:** `defaults import com.apple.dock "<backup file>" && killall Dock`.
 
-## Adding Windows
+## Windows consumer
 
-1. Fill in the `windows` launch targets from the VM.
-2. Write the consumer with the shared exit-code contract, register `("windows", "pinned-apps")` in `CONSUMERS`, and add it to the Windows adapter and `dispatch.ps1`.
-3. Add the Windows argument format in `pinned_apps_args`. It raises an error until then. The surface names, validation and prerequisites already work.
-4. Remove the `unsupported_note` in `catalog/configs/desktop.yaml`.
+`platforms/windows/consumers/pinned-apps.ps1` uses Microsoft's two layout policies, for the current user only. The shared layout code is in `pins-lib.ps1`.
 
-Mechanism to verify on the VM first: Microsoft's documented layout files, which are taskbar layout XML and the Start pins JSON (`pinnedList`). Open questions are which Windows editions and builds honor them, whether they need elevation, whether they apply to an existing user, and whether pins the user removes come back.
+| Surface | Policy | Layout file |
+|---|---|---|
+| `taskbar` | Start Layout (`StartLayoutFile`, `LockedStartLayout`, `ReapplyStartLayoutEveryLogon`) | taskbar XML with `PinListPlacement="Replace"` |
+| `start_menu` | Configure Start Pins | JSON with `pinnedList` |
+
+- **The policies hold file paths.** The Group Policy form of "Configure Start Pins" takes a path to the JSON, unlike the MDM setting, which takes the JSON itself. The files are in `%ProgramData%\MachineConfigs\pins\<user SID>`, writable by administrators only.
+- **Not as exact as the Dock.** `Replace` removes Windows' default pins. Taskbar pins the user made stay and come before the policy's. Windows has no supported way to remove those, so unpin them by hand.
+- **verify** (read-only) compares the policy values and the layout files. It can't read what the taskbar currently shows.
+- **apply**:
+  1. Refuses if an app is absent from `Get-StartApps` or its shortcut doesn't exist.
+  2. For Start pins, refuses on builds older than Windows 11 24H2 with KB5062660 (26100.4770).
+  3. Saves the current Start layout and taskbar shortcuts to `%LOCALAPPDATA%\MachineConfigs\pins`.
+  4. Writes the files and policies in one elevated step. It addresses the user's registry by SID, because UAC may be answered by another administrator.
+- Windows applies the layout at sign-in: **sign out and back in** to see it.
+- A layout policy set by someone else is DRIFT and is not replaced.
+- **Undo:** delete the policy values named above from `HKCU\Software\Policies\Microsoft\Windows\Explorer` as administrator, then sign out and in. The backup shows what was pinned before.
 
 ## Tests
 
@@ -78,9 +90,18 @@ Mechanism to verify on the VM first: Microsoft's documented layout files, which 
 
 | Date | OS | Ran | Result |
 |---|---|---|---|
-| 2026-12-10 | Windows 11 (build venv, Git Bash) | Full suite (real consumer with fake `defaults`/`killall`), validator, `bash -n dispatch.sh`, Python 3.9 `ast` check, Mack bundle build in a temp folder plus bundled `--dry-run --only desktop.pinned-apps`. Not yet run on Mack | 163 tests OK (1 skipped); validator PASS |
+| 2026-12-10 | Windows 11 build 26200 (build PC, unelevated, PowerShell 5.1) | Windows consumer: layout generation and order, verify's wanted-order message, and drift on another layout policy; full suite. The apply path (refusals, backup, elevated step) has not been run | 197 tests OK (1 skipped); validator PASS |
+| 2026-12-10 | Windows 11 (build venv, Git Bash) | Full suite (real consumer with fake `defaults`/`killall`), validator, `bash -n dispatch.sh`, Python 3.9 `ast` check, Mack bundle build in a temp folder plus bundled `--dry-run --only desktop.pinned-apps`. | 163 tests OK (1 skipped); validator PASS |
+| 2026-12-10 | macOS (Mack) | Reported by the operator ("works well"); no output was recorded | Works |
 
-**Needs validation on Mack:**
+**Needs validation on the VM:**
+- both policies on an existing user after signing out and in, including the listed order
+- File Explorer and Edge, which Windows pins by itself
+- whether a pin the user removes or moves comes back at the next sign-in
+- the Start policy on the installed edition and build, and the key casing in its JSON (Microsoft's page shows two spellings; a real export uses `packagedAppId` and `desktopAppLink`)
+- that RustDesk's shortcut is at the cataloged path
+
+**Not individually confirmed on Mack:**
 - `defaults write … -array` accepting the generated tiles
 - the Dock picking up the order after `killall Dock`, and over SSH
 - the `terminal` and `system-settings` paths on the installed macOS version

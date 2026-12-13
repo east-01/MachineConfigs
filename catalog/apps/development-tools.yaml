@@ -5,7 +5,7 @@ applications:
     macos: homebrew-formula@awscli
     linux: apt@awscli
   chocolatey:
-    windows: https://chocolatey.org/install
+    windows: winget@Chocolatey.Chocolatey
     macos: null
     linux: null
   cmake:
@@ -13,6 +13,9 @@ applications:
     macos: homebrew-formula@cmake
     linux: apt@cmake
   docker-desktop:
+    requires_configurations:
+      windows:
+        - windows.wsl
     windows: winget@Docker.DockerDesktop
     macos: homebrew-cask@docker
     linux: https://docs.docker.com/get-docker/desktop/

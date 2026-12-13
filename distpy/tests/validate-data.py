@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
 """Validate catalogs and profiles (requires PyYAML)."""
 import json
+import re
+import sys
 from pathlib import Path
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "distpy"))
+sys.path.insert(0, str(ROOT / "platforms" / "shared"))
+import build  # noqa: E402
+from runner.providers import valid_program_file  # noqa: E402
 applications = {}
 app_files = sorted((ROOT / "catalog/apps").glob("*.yaml"))
 assert app_files, "catalog/apps/ must contain at least one YAML application catalog."
@@ -27,7 +33,7 @@ assert "rustdesk" in applications
 assert applications["onepassword-cli"]["windows"] == "winget@AgileBits.1Password.CLI"
 assert applications["onepassword-cli"]["macos"] == "homebrew-cask@1password-cli"
 assert "onepassword-cli" in groups["core"]
-assert applications["chocolatey"]["windows"] == "https://chocolatey.org/install"
+assert applications["chocolatey"]["windows"] == "winget@Chocolatey.Chocolatey"
 assert groups["win-essentials"] == ["chocolatey"]
 assert set(verification) <= applications.keys(), "Verification references unknown applications."
 assert "review_required" not in profile
@@ -46,7 +52,7 @@ for app_id, definition in applications.items():
     assert set(dependencies) <= applications.keys(), app_id
 for app_id, targets in applications.items():
     assert isinstance(targets, dict), f"Application must map platforms: {app_id}"
-    assert set(targets) <= {"macos", "windows", "linux", "depends_on"}, app_id
+    assert set(targets) <= {"macos", "windows", "linux", "depends_on", "requires_configurations"}, app_id
     assert {"macos", "windows", "linux"} <= set(targets), app_id
     for platform in ("macos", "windows", "linux"):
         target = targets[platform]
@@ -72,14 +78,21 @@ for app_id, platforms in verification.items():
         assert record.get("status") in {
             "verified", "manual", "pending-verification", "unsupported"
         }, (app_id, platform, record)
-        assert set(record) <= {"status", "command", "evidence", "note"}, (app_id, platform)
+        assert set(record) <= {"status", "command", "files", "evidence", "note"}, (app_id, platform)
         if "command" in record:
             assert record["status"] == "verified" and isinstance(record["command"], str)
             assert record["command"].strip(), (app_id, platform)
         if "evidence" in record:
             assert isinstance(record["evidence"], str) and record["evidence"].startswith("https://")
         if record["status"] == "verified":
-            assert record.get("command") and record.get("evidence"), (app_id, platform, record)
+            assert record.get("command") or record.get("files"), (app_id, platform, record)
+            # Vendors rarely document install paths; a note then says where one was seen.
+            assert record.get("evidence") or (not record.get("command") and record.get("note")), (
+                app_id, platform, record)
+        if "files" in record:
+            assert record["status"] == "verified" and isinstance(record["files"], list) and record["files"]
+            for pattern in record["files"]:
+                assert valid_program_file(pattern, platform), (app_id, platform, pattern)
 configurations = {}
 for config_path in sorted((ROOT / "catalog/configs").glob("*.yaml")):
     document = yaml.safe_load(config_path.read_text(encoding="utf-8"))
@@ -111,12 +124,14 @@ for config_id, definition in configurations.items():
         elif platform_spec["kind"] not in {
             "ssh-authorized-keys", "smb-share-mount", "wireguard-client-tunnel",
             "remote-login", "power-settings", "wireguard-endpoint-switch", "pinned-apps",
+            "strip-onedrive", "wsl", "remote-shutdown",
         }:
             if platform_spec["kind"] != "readiness-check":
                 raise AssertionError(f"Unexpected non-file source for {config_id}/{platform}")
         if platform_spec["kind"] == "readiness-check":
             assert platform_spec.get("check") in {
                 "wireguard-path", "onepassword-session", "filevault-unattended-boot",
+                "execution-policy",
             }, (config_id, platform)
             assert platform_spec.get("advisory", False) in (True, False), (config_id, platform)
         requirements = platform_spec.get("requires", {})
@@ -175,11 +190,55 @@ assert list(launch_targets) == sorted(launch_targets), "Launch target IDs must b
 for target_id, entry in launch_targets.items():
     # A typo in an application ID must not pass as an OS-provided app.
     assert (target_id in applications) != entry.get("os_provided", False), target_id
+    # One app, one path: the Dock and the file check must agree.
+    mac_files = ((verification.get(target_id) or {}).get("macos") or {}).get("files")
+    if mac_files and entry.get("macos"):
+        assert entry["macos"].split("@", 1)[1] in mac_files, target_id
 for profile_path in sorted((ROOT / "profiles").glob("*.json")):
     other = json.loads(profile_path.read_text(encoding="utf-8"))
-    assert "wireguard" in other.get("configuration_groups", []), (
-        f"{profile_path.name}: every installation includes the wireguard group")
+    # A test profile exercises one feature on a real machine and skips the
+    # baseline groups; it must say what it tests and select nothing else.
+    # test_profile_for names one configuration, or a list when one machine
+    # tests several features at once.
+    test_of = other.get("test_profile_for")
+    if test_of is not None:
+        tested = [test_of] if isinstance(test_of, str) else test_of
+        assert (isinstance(tested, list) and tested and len(set(tested)) == len(tested)
+                and all(isinstance(item, str) and item in configurations for item in tested)), (
+            f"{profile_path.name}: test_profile_for must name cataloged configurations")
+        assert not other.get("application_groups") and not other.get("application_includes"), (
+            f"{profile_path.name}: a test profile selects no applications")
+        assert not other.get("configuration_groups") and other.get("configuration_includes") == tested, (
+            f"{profile_path.name}: a test profile selects only the configurations it tests")
+    else:
+        assert "wireguard" in other.get("configuration_groups", []), (
+            f"{profile_path.name}: every installation includes the wireguard group")
+    if other["identity"]["operating_system"] == "windows" and test_of is None:
+        assert "windows-base" in other["configuration_groups"], (
+            f"{profile_path.name}: every Windows installation includes the windows-base group")
     assert set(other.get("configuration_settings", {})) <= configurations.keys(), profile_path.name
+    # The rules of schemas/profile.schema.json, then a full plan: a profile
+    # that cannot be built must not pass validation.
+    name, identity = profile_path.name, other["identity"]
+    assert other["schema_version"] == 1 and other["id"] == profile_path.stem, name
+    assert re.fullmatch(r"[a-z0-9-]+", other["id"]), name
+    assert identity["operating_system"] in {"macos", "windows", "linux"}, (name, identity["operating_system"])
+    assert identity["architecture"] in {"arm64", "x64", "x86"}, (name, identity["architecture"])
+    assert isinstance(identity["hostname"], str) and identity["hostname"], name
+    if identity["operating_system"] == "windows":
+        # Windows 11 exists only for these, and NetBIOS names end at 15 characters.
+        assert identity["architecture"] != "x86" and len(identity["hostname"]) <= 15, name
+    for key in ("application_groups", "application_includes", "application_excludes",
+                "configuration_groups", "configuration_includes", "configuration_excludes"):
+        assert all(isinstance(item, str) for item in other.get(key, [])), (name, key)
+    app_ids, config_ids, config_defs, app_sources, config_sources = (
+        build.resolve_machine_selections_with_sources(other))
+    plan = build.build_execution_plan(
+        other["id"], identity["operating_system"], app_ids, config_ids, config_defs,
+        applications, verification, app_sources, config_sources)
+    for node in plan["nodes"]:
+        if node["type"] == "application":
+            assert node["target"], f"{name}: {node['name']} has no {identity['operating_system']} target"
 assert (ROOT / "config/ssh/extended.conf").is_file()
 assert configurations["bash.example"]["macos"]["kind"] == "bash-profile-snippet"
 assert configurations["zsh.example"]["macos"]["kind"] == "zsh-profile-snippet"
@@ -193,6 +252,10 @@ assert set(profile["configuration_includes"]) - {"desktop.pinned-apps"} == {
 assert configurations["power.always-on"]["macos"] == {
     "kind": "power-settings", "settings": {"sleep": 0, "womp": 1, "autorestart": 1},
 }
+for app_id, definition in applications.items():
+    for platform, required in definition.get("requires_configurations", {}).items():
+        for config_id in required:
+            assert configurations[config_id].get(platform), (app_id, platform, config_id)
 # A kind names an intent; every OS that lists a configuration uses the same kind.
 for config_id, definition in configurations.items():
     kinds = {spec.get("kind") for platform, spec in definition.items()

@@ -1,7 +1,8 @@
 #requires -RunAsAdministrator
 # Vendored from Z:\Prog\Scripts\WindowsConfig\WireGuard (read-only origin).
 # MachineConfigs change: every switcher setting is a parameter, so the catalog
-# (catalog/configs/wireguard.yaml) drives the installed task.
+# (catalog/configs/wireguard.yaml) drives the installed task, and users may
+# read the SYSTEM task, so verification needs no elevation.
 [CmdletBinding()]
 param(
     [switch]$Uninstall,
@@ -109,6 +110,12 @@ $registeredTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
 if ($registeredTask.Principal.UserId -notin @('SYSTEM', 'NT AUTHORITY\SYSTEM', 'S-1-5-18')) {
     throw "Task '$TaskName' registered under unexpected principal '$($registeredTask.Principal.UserId)'."
 }
+
+# By default only administrators and SYSTEM can even see this task. Let users
+# read it (FR); they still cannot change or run it.
+$scheduler = New-Object -ComObject Schedule.Service
+$scheduler.Connect()
+$scheduler.GetFolder('\').GetTask($TaskName).SetSecurityDescriptor('D:P(A;;FA;;;BA)(A;;FA;;;SY)(A;;FR;;;AU)', 0)
 
 # The companion task shows the sign-in summary and watches for verified switches in the desktop session.
 $currentIdentity = [System.Security.Principal.WindowsIdentity]::GetCurrent()

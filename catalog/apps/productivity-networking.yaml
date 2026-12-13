@@ -39,6 +39,9 @@ applications:
     macos: homebrew-cask@wireshark
     linux: apt@wireshark
   wsl-ubuntu:
+    requires_configurations:
+      windows:
+        - windows.wsl
     windows: winget@Canonical.Ubuntu.2404
     macos: null
     linux: null

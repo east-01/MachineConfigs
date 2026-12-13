@@ -570,6 +570,77 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(providers.probe_application(
             {"target": "homebrew-formula@uv"}, [missing], "macos").status, MISSING)
 
+    def test_program_file_decides_between_found_lost_and_unchecked(self):
+        brew = providers.HomebrewProvider(capture=lambda argv, **_: (0, "app 1.0\n", ""), which=lambda _: "brew")
+        absent = providers.HomebrewProvider(capture=lambda argv, **_: (1, "", ""), which=lambda _: "brew")
+        files = {"status": "verified", "files": ["/Applications/A.app"]}
+        both = {**files, "command": "a --version"}
+        package, manual = "homebrew-cask@app", "https://example.test"
+        for target, record, found, command, provider, status, text in (
+            (package, files, "/Applications/A.app", 0, brew, CONVERGED, "found /Applications/A.app"),
+            (package, both, "/Applications/A.app", 0, brew, CONVERGED, ""),
+            (package, both, "/Applications/A.app", 1, brew, FAILED, "`a --version` failed"),
+            (package, files, None, 0, brew, FAILED, "no program file at: /Applications/A.app"),
+            (package, both, None, 0, brew, FAILED, "no program file at"),
+            (package, None, None, 0, brew, MANUAL, "verify manually"),
+            (package, files, "/Applications/A.app", 0, absent, MISSING, "not installed"),
+            (manual, files, "/Applications/A.app", 0, brew, CONVERGED, "installed by hand"),
+            (manual, files, None, 0, brew, MANUAL, "manual installation"),
+        ):
+            with self.subTest(target=target, record=record, found=found, command=command), \
+                    patch.object(providers, "find_program_file", return_value=found):
+                result = providers.probe_application(
+                    {"target": target, "verification": record}, [provider], "macos",
+                    capture=lambda argv, **_: (command, "1.0", "broken"))
+                self.assertEqual(result.status, status, result.detail)
+                self.assertIn(text, result.detail)
+
+    def test_apply_does_not_reinstall_an_app_that_lost_its_files(self):
+        node = {"id": "app:a", "type": "application", "name": "a", "depends_on": []}
+        adapter = FakeAdapter({"app:a": (FAILED, "installed 1.0, but no program file at: x")})
+        report = engine.apply([node], adapter)[0]
+        self.assertEqual((report.status, adapter.applied), (FAILED, []))
+
+    @unittest.skipUnless(os.name == "nt", "uses Windows paths")
+    def test_find_program_file_on_disk(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder) / "odd [name]"
+            (base / "sdk" / "8.0.1").mkdir(parents=True)
+            (base / "sdk" / "8.0.1" / "x.dll").write_text("")
+            (base / "Empty.app").mkdir()
+            (base / "Full.app" / "Contents").mkdir(parents=True)
+            (base / "Full.app" / "Contents" / "Info.plist").write_text("")
+            (base / "b[1].exe").write_text("")
+
+            def find(*patterns):
+                found = providers.find_program_file(patterns, "windows")
+                return found and Path(found).relative_to(base).as_posix()
+
+            with patch.dict(os.environ, {"LOCALAPPDATA": str(base)}):
+                os.environ.pop("ProgramFiles(x86)", None)
+                root = "%LOCALAPPDATA%\\"
+                self.assertEqual(find(root + r"sdk\8.*\x.dll"), "sdk/8.0.1/x.dll")
+                self.assertIsNone(find(root + r"sdk\9.*\x.dll"))
+                self.assertIsNone(find(root + r"*\x.dll"), "* must not cross folders")
+                self.assertIsNone(find(root + "sdk"), "a folder is not a program file")
+                self.assertIsNone(find(root + "Empty.app"))
+                self.assertEqual(find(root + "Full.app"), "Full.app")
+                self.assertEqual(find(root + "b[1].exe"), "b[1].exe")
+                self.assertEqual(find(r"%ProgramFiles(x86)%\no.exe", root + "none.exe", root + "b[1].exe"), "b[1].exe")
+
+    def test_program_file_patterns(self):
+        for platform, pattern, valid in (
+            ("windows", r"%ProgramFiles%\A B\a.exe", True), ("windows", r"C:\A\a.exe", True),
+            ("windows", r"%ProgramFiles(x86)%\A\8.*\a.exe", True), ("macos", "/Applications/A.app", True),
+            ("windows", r"A\a.exe", False), ("windows", r"%TEMP%\a.exe", False),
+            ("windows", r"%ProgramFiles%\..\a.exe", False), ("windows", r"%ProgramFiles%\**\a.exe", False),
+            ("windows", r"\\server\share\a.exe", False), ("windows", "C:/A/a.exe", False),
+            ("windows", "", False), ("windows", None, False), ("macos", "Applications/A.app", False),
+            ("macos", "/Applications/../A.app", False), ("linux", "/usr/bin/a", False),
+        ):
+            with self.subTest(pattern=pattern):
+                self.assertEqual(providers.valid_program_file(pattern, platform), valid)
+
     def test_unmanaged_inventory_excludes_managed_packages(self):
         outputs = {"leaves": "git\njq\nuser/tap/tool\n", "list": "firefox\ndiscord\n"}
         brew = providers.HomebrewProvider(

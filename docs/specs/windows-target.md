@@ -1,0 +1,187 @@
+# Windows target
+
+## Intent
+
+Windows is the operator's primary platform, so a Windows profile supports everything Mack's does, plus Windows-only items (PowerShell profile, Start menu pins). The first target is the `winvm` virtual machine (x64, Windows 11).
+
+Operator decisions (2026-12-10):
+
+- **Parity.** Every configuration Mack uses has a Windows consumer, or a documented reason why it needs none.
+- **Delivery.** SCP is a delivery method for every target OS (see `distribution-pipeline.md`).
+- **Licenses.** Selecting an application in a profile accepts that package's license and its source's terms. Installs run unattended.
+
+**Status:** implemented and tested on the build PC with fakes and read-only checks. Nothing has run on the VM yet; see "Needs validation on the VM".
+
+## Parity with Mack
+
+| Intent | macOS | Windows |
+|---|---|---|
+| Applications | Homebrew | winget (also `winget-msstore`) and Chocolatey |
+| Shell profile | Bash/Zsh snippets | PowerShell snippets |
+| `onepassword.session` | app integration, password over SSH | same code (`runner/onepassword.py`) |
+| `ssh.config` | managed fragment + `Include` | same layout in `%USERPROFILE%\.ssh` |
+| `ssh.authorized_keys` | `~/.ssh/authorized_keys` | `%ProgramData%\ssh\administrators_authorized_keys` for administrators, `~/.ssh/authorized_keys` otherwise |
+| `ssh.remote-login` | launchd sshd | OpenSSH Server capability and `sshd` service |
+| `power.always-on` | `pmset` | `powercfg`, plugged-in values |
+| `wireguard.talos-tunnel` | wg-quick + LaunchDaemon | WireGuard for Windows tunnel service |
+| `wireguard.endpoint-switch` | LaunchDaemon | scheduled task (vendored) |
+| `wireguard.smb-path` | route, handshake, TCP 445 | tunnel service, route, TCP 445 |
+| `smb.storage` | Keychain + login agent | Credential Manager + persistent drive mapping |
+| `desktop.pinned-apps` | Dock | taskbar and Start layout policy |
+| `filevault.unattended-boot` | advisory check | none: BitLocker with a TPM unlocks without a person |
+| `windows.strip-onedrive` | none | uninstall plus policy |
+| `windows.wsl` | none | WSL 2, for the apps that need it |
+| `powershell.execution-policy` | none | advisory check (below) |
+
+## Elevation
+
+The runner is never started as administrator for a local run. Consumers verify without elevation. When an operation needs it, `Invoke-Elevated` (`consumers/lib.ps1`) starts `consumers/elevated.ps1` for that one operation:
+
+- **At the desktop:** one UAC prompt per operation.
+- **In an administrator's SSH session:** that session is already elevated and cannot show UAC, so the operation runs directly.
+- The request is a JSON file in a fresh temporary folder, and the outcome comes back the same way. **Neither ever holds a secret.** The WireGuard private key is created, used and forgotten inside the elevated process.
+- UAC can be answered with a different administrator account. Per-user settings therefore name the target user's SID and never rely on `HKCU` in the elevated process.
+
+**Execution policy.** Windows clients default to `Restricted`, which blocks every script. The printed commands start PowerShell with `-ExecutionPolicy RemoteSigned` for that process only, and elevated children get the policy of the process that started them. The machine's policy is never changed. `powershell.execution-policy` warns when the policy would stop the managed PowerShell profile from loading, and names the command to run by hand.
+
+## Applications
+
+`WingetProvider` and `ChocolateyProvider` are in `runner/providers.py`.
+
+- Probe: `winget list --id <id> --exact --source <source>`; `choco list --exact --limit-output` on version 2 or newer (version 1 searches the internet with that command, so `--local-only` is added there).
+- Install: `winget install … --no-upgrade`. Without that flag winget upgrades an installed package. Only missing packages are ever installed.
+- winget runs unelevated; an installer that needs administrator rights asks by itself. Chocolatey needs elevation, so each install is one elevated operation.
+- Exit codes are translated to a reason (licence not accepted, cancelled, restart needed). "Restart needed to finish" counts as installed, and the report says so.
+- Installers change `PATH` in the registry, which a running process doesn't see. The adapter re-reads it before each application probe, including the one that follows an install, so `git --version` works in the same run that installed Git.
+- A `chocolatey@` target makes the `chocolatey` application a prerequisite automatically (`PROVIDER_APPLICATIONS` in the builder). Chocolatey itself comes from winget (`Chocolatey.Chocolatey`, checked with `winget show` on 2026-12-10). RustDesk is not in winget, which is why Chocolatey is needed.
+- Apps are also checked by their program file on disk (see [How an application is checked](execution-pool-and-audit.md#how-an-application-is-checked)). Most paths were seen on the build PC, because vendors don't document them. `wsl-ubuntu` has no proven path and stays MANUAL.
+- Unmanaged inventory comes from `winget export`, and is only reported.
+
+## Consumers
+
+All follow the shared exit-code contract.
+
+### WireGuard tunnel
+
+`wireguard-client-tunnel.ps1`. Managed state in `%ProgramData%\MachineConfigs\wireguard` (writable by administrators only, readable by users) holds non-secret values: `<tunnel>.mcfg.json` (endpoint, AllowedIPs, keepalive) and `<tunnel>.client.json` (client public key and address).
+
+- **Enrollment** happens in the elevated step: generate the key, show the public key, ask for the assigned address, hand the configuration to WireGuard. It asks whether the server knows the key before activating. Answering no keeps the key, so a later `-Apply` continues with the same one.
+- **Storage** is WireGuard's own: a `.conf` dropped in `%ProgramFiles%\WireGuard\Data\Configurations` is encrypted by the manager service to `.conf.dpapi`, readable only by Local System. If that doesn't happen within 20 seconds, the plain file is deleted and the step fails. The tunnel also shows up in the WireGuard app.
+- **Boot:** `wireguard.exe /installtunnelservice` creates the automatic service `WireGuardTunnel$<name>`.
+- **Changed settings:** the private key is read from the running tunnel (`wg show`), compared with the recorded public key, and written into a new configuration. The old configuration is put back if that fails.
+- **A tunnel imported by hand** has no managed state and is reported as drift. It is never replaced.
+- **Key material** goes to `wg` through a raw process stream. Windows PowerShell's pipe adds a carriage return that `wg pubkey` rejects.
+
+### WireGuard endpoint switching
+
+The vendored scheduled tasks; see `wireguard-endpoint-switching.md`. By default Windows hides a SYSTEM task from users who are not elevated, so an unelevated verify would report an installed task as missing. The installer therefore lets users read the task (not change or run it). Verify reports a hidden task, left by an older installer, separately from an absent one.
+
+### WireGuard path check
+
+Needs no elevation: the tunnel service runs, the route to the server uses the tunnel's interface, and TCP 445 answers. Handshake times are only readable by administrators, but a TCP connection through the tunnel is stronger proof than a recent handshake.
+
+### SMB share
+
+`smb-share-mount.ps1` runs the path check, then reads the 1Password item, stores a domain credential for the server with `CredWrite` and maps the cataloged `drive_letter` persistently. The password is never on a command line (`cmdkey` and `net use` would put it there). A drive letter already used for something else is drift.
+
+An SSH session that signed in with a key has no credential store. There, apply stops with an explanation, and verify relies on a marker written when the credential was stored.
+
+### Authorized keys
+
+Windows OpenSSH ignores `~/.ssh/authorized_keys` for administrators. The consumer reads `sshd_config` and the user's groups to choose the file. The administrators' file applies to **every** administrator on the machine. Existing keys are kept.
+
+The administrators' file isn't readable without elevation. A marker records the hash of the 1Password data and the file's size and time. `-Apply` therefore asks for elevation only when something changed.
+
+### Remote login
+
+Adds `OpenSSH.Server~~~~0.0.1.0` when it is missing, makes `sshd` automatic and starts it. The firewall is reported and never changed. A firewall that allows no connected network is drift; a network it leaves out (for example the tunnel, which Windows treats as Public) is named in the detail.
+
+### Power
+
+`sleep`, `hibernate` and `displaysleep`, in minutes, 0 for never. Only plugged-in values are set; battery behaviour stays the user's. Wake-on-LAN and restart after a power failure are firmware settings on a PC and stay manual.
+
+### Pinned apps
+
+See `pinned-apps.md`.
+
+### OneDrive removal
+
+Configuration `windows.strip-onedrive`, kind `strip-onedrive`, in the group `windows-base`.
+
+**Operator decision (2026-12-10):** OneDrive is removed from every Windows machine. The validator requires `windows-base` in every Windows profile. This is the only configuration that removes software, and it can only remove OneDrive. Selecting it is the authorization that `AGENTS.md` asks for; unmanaged software is otherwise never removed.
+
+- **verify** (read-only) is MISSING while OneDrive is installed for this user or for all users, while the policy is not set, or while an empty OneDrive folder remains.
+- **apply**:
+  1. Runs the uninstall command that OneDrive registered with Windows, the one Settings > Apps uses. Microsoft's public pages don't document the switches, so none are made up; an unrecognized command is reported and not run. The per-user install is removed unelevated, the all-users install in the elevated step.
+  2. Sets `HKLM\SOFTWARE\Policies\Microsoft\Windows\OneDrive`, `DisableFileSyncNGSC` = 1 ("Prevent the usage of OneDrive for file storage"). It also hides OneDrive in File Explorer, and keeps sync blocked if an update or a new user account brings the app back. A failed uninstall stops before this.
+  3. Removes `%USERPROFILE%\OneDrive` and `OneDrive - <name>` if they are empty (a `desktop.ini` icon file doesn't count).
+- **Files are never deleted.** A folder with anything in it stays and is named in the report, without blocking convergence. Cloud files are not touched. Files that were online-only can be opened only at onedrive.com afterwards.
+- **Redirected folders are DRIFT.** If Desktop, Documents, Pictures or another user folder is inside OneDrive, nothing is changed. Turn off OneDrive's folder backup first, then run apply.
+- **Not covered:** per-user installs of other accounts on the PC (the policy still blocks their sync), OneDrive folders outside the user profile, and the installer Windows keeps in `System32`.
+- **Undo:** delete the policy value as administrator, then install OneDrive again.
+- **Order:** it has no prerequisites, so it never waits for another item, but applications are installed first.
+
+### WSL
+
+Configuration `windows.wsl`, kind `wsl`: WSL 2 itself, without a Linux distribution. Nobody selects it by hand. `docker-desktop` and `wsl-ubuntu` name it in `requires_configurations`, so it joins the profile with them, comes before them, and blocks them until it is ready.
+
+- **verify** (read-only, unelevated) needs all of:
+  - `%ProgramFiles%\WSL\wsl.exe` exists
+  - the Windows feature Virtual Machine Platform is on (`Win32_OptionalFeature`)
+  - the service `vmcompute` exists; WSL's own source uses it as the sign that the feature is active, which takes a restart
+  - Windows reports hardware virtualization
+
+  It never calls `wsl.exe`, which offers to install WSL where it is absent.
+- **apply** runs `wsl --install --no-distribution` in one elevated step. That turns on the feature and installs WSL. Its exit code doesn't say whether a restart is needed, so the state above is checked again.
+- **Restart:** Windows is never restarted automatically. Until it has been, the item is MISSING, "Restart Windows, then run apply again", Docker and Ubuntu are BLOCKED, and everything else continues.
+- **Virtual machines:** WSL 2 needs nested virtualization, which is set on the VM's host. Without it, nothing is installed and the item says so.
+- **Limit:** the check doesn't start Linux, because verification must not start anything. A converged item means that WSL is installed and active. Opening Ubuntu or Docker once is the real proof.
+- **Manual:** Ubuntu's first start asks for a Linux user name and password. Docker asks to accept its terms.
+- **minikube** has no WSL requirement: it can use other drivers, and its command-line tool works without one.
+- **Undo:** `wsl --uninstall`, then turn off Virtual Machine Platform in Windows Features. MachineConfigs doesn't do this.
+
+## First-time setup of a target
+
+Needed before the first delivery; see the runbook. A computer name equal to the profile's `hostname` and OpenSSH Server (for SCP). The native PowerShell preflight installs Python 3.13 with winget when Python 3.9+ is missing; dry-run and audit report the missing prerequisite without installing it. This applies to every Windows profile because the shared runner is Python-based.
+
+## Needs validation on the VM
+
+Everything below follows documentation or was seen on the build PC, but has not run end to end.
+
+1. SCP delivery and the printed commands against Windows OpenSSH (cmd as the remote shell).
+2. winget in an SSH session, and which installers refuse to run elevated.
+3. PATH refresh: first-run verification of Git, Node, VS Code and `op`.
+4. The text `op signin` prints on Windows. **Seen on Ethan-Mini (2026-12-11, op 2.43, over SSH):** one line, `$env:OP_SESSION_<id>="<token>"; # This command is meant to be used with PowerShell's Invoke-Expression cmdlet. …`, with the help comment on the same line. The first parser rejected that trailing comment (MISSING "did not return a session"); it now accepts a trailing `# comment`, still rejects any other text after the assignment, and still accepts the cmd and POSIX forms.
+5. The WireGuard manager encrypting a dropped `.conf` right after a silent install, and the settings update path.
+6. `CredWrite` and the drive mapping from a desktop session, and the reconnect at sign-in.
+7. The taskbar and Start policies on an existing user (details in `pinned-apps.md`).
+8. `powercfg` inside a VM, which may hide sleep settings.
+9. Reboot: tunnel, SSH and share come back without help.
+10. The elevated steps themselves (UAC at the desktop, direct over SSH), including the read permission on the endpoint-switch task.
+11. OneDrive removal: whether the registered uninstall command runs without a window, also over SSH; that it is gone after the next sign-in; that the policy hides it in File Explorer.
+12. Program-file paths: fresh winget and Chocolatey installs must land in the cataloged folders. An app in another folder is FAILED, and the report lists the paths tried.
+13. WSL: the first apply ends with the restart message; after the restart WSL, Docker and Ubuntu converge. Check that Windows reports virtualization correctly inside a VM, with nested virtualization on and off, and that Ubuntu and Docker really start.
+
+## Not supported yet
+
+- Adopting a tunnel that was imported by hand. It stays drift until the operator removes it or leaves the configuration out.
+- The trusted-client firewall rule, `sshd_config` hardening, Wake-on-LAN and other firmware settings.
+
+## Test record
+
+| Date | OS | Ran | Result |
+|---|---|---|---|
+| 2026-12-11 | Ethan-Mini, Windows 11 build 26300 | `remote-shutdown` after re-apply with Talos's addresses allowed: a key login as `device-shutdown` from Talos shut the Mini down | PASS (manual steps 1-2); steps 3-5 and the HomelabMCP call not yet recorded |
+| 2026-12-11 | Ethan-Mini, Windows 11 build 26300 | `remote-shutdown` after apply converged: sshd offers only `publickey` to `device-shutdown`. A key login from Talos was refused because mini saw it from `192.168.8.10` (outside `10.13.0.0/24`), as designed. `mini.json` now allows `192.168.8.10` and `10.8.0.10` too; full suite and validator on the build PC. Shutdown itself not yet tested | 247 tests OK (1 skipped); validator PASS |
+| 2026-12-11 | Windows 11 build 26200 (build PC, unelevated, PowerShell 5.1) | `remote-shutdown` key only: mini's converged sshd still offered `keyboard-interactive` to `device-shutdown`. Added `AuthenticationMethods publickey` to the block; the real sshd 9.5p2 on this PC accepts it (`sshd -t`) and `sshd -T` for the account reports `authenticationmethods publickey`. New test: an earlier block is reported MISSING and replaced by apply; full suite; validator. Not re-run on mini | 247 tests OK (1 skipped); validator PASS |
+| 2026-12-11 | Windows 11 build 26200 (build PC, unelevated, PowerShell 5.1) | `remote-shutdown` elevated step after mini's apply failed with "Cannot bind parameter 'Member'": it passed a `SecurityIdentifier` to `Add-LocalGroupMember`, and only added the Users membership when it created the account. Now a SID string, on every run, tolerating MemberExists. Fakes now type `-Member` and return a real `SecurityIdentifier`; the old script fails 4 tests, the fix passes; new test for an account left by a failed run; full suite; validator. Not re-run on mini | 246 tests OK (1 skipped); validator PASS |
+| 2026-12-11 | Windows 11 build 26200 (build PC, unelevated, PowerShell 5.1) | 1Password session line: mini's `--apply` over SSH reported "sign-in did not return a session"; a token-masked capture on mini showed op 2.43's same-line help comment. Parser fixed, session-line test extended with that exact line; full suite; validator. Not re-run on mini | 245 tests OK (1 skipped); validator PASS |
+| 2026-12-11 | Windows 11 build 26200 (build PC, unelevated, PowerShell 5.1) | `terminal-tab-identity` directories: matching (case, nesting, whole names, title override, invalid colors), precedence, the prompt hook sending only changes, `ssh` from a directory returning to it; full suite; validator. Not run in a real Windows Terminal tab | 245 tests OK (1 skipped); validator PASS |
+| 2026-12-11 | Windows 11 build 26200 (Ethan-Desktop, unelevated, PowerShell 5.1) | New `desktop` test profile (the two tab-identity snippets). Dry run planned 2 nodes; the first `-Apply` failed with "The security identifier is not allowed to be the owner of this object": Administrators owned `profile.ps1`, and `profile-snippets` copied the whole descriptor, owner included, to the replacement. It now copies only the access list. New consumer test (profile owned by Administrators) fails on the old script and passes now; second `-Apply` converged, and the existing dot-source line was kept. Both applies ran from the Claude desktop app, which is packaged: its writes under `%LOCALAPPDATA%` went to the app's private copy, so a real Windows Terminal tab found the profile hook but no loader, and nothing loaded. Run `-Apply` from your own terminal, not from a packaged app. Full suite: the two WireGuard enrollment tests fail with and without this change and are not explained yet | desktop: 2 CONVERGED; 249 tests, 2 failures (WireGuard, not caused by this change), 1 skipped; validator PASS |
+| 2026-12-11 | Windows 11 build 26200 (build PC, unelevated, PowerShell 5.1) | `profile-snippets` fix after mini's apply failed with "The path is not of a legal form" over an existing profile: `File.Replace` got `''` as its backup path, and the loader file stayed open after its first line was read. New consumer test (existing profile, apply, re-apply, change of selection) fails on the old script and passes now; full suite; validator. Not re-run on mini | 238 tests OK (1 skipped); validator PASS |
+| 2026-12-11 | Windows 11 build 26200 (build PC, unelevated, PowerShell 5.1) | `terminal-tab-identity`: both snippets through the parser, `Get-TabIdentity` rules, the `ssh` wrapper with a fake `ssh.exe` and logged title/color calls; full suite; validator. Not run in a real Windows Terminal tab, not applied anywhere | 237 tests OK (1 skipped); validator PASS |
+| 2026-12-10 | Windows 11 build 26200 (build PC, unelevated, PowerShell 5.1) | `wsl`: the real consumer and elevated step with a fake Windows state; app-to-configuration dependencies; full suite; validator; read-only `winvm` audit of this PC from a trial bundle. WSL was not installed anywhere | 214 tests OK (1 skipped); validator PASS; this PC: CONVERGED (WSL 2.7.3.0) |
+| 2026-12-10 | Windows 11 build 26200 (build PC, unelevated, PowerShell 5.1) | `strip-onedrive`: the real consumer and elevated step against a fake registry and uninstaller; full suite; validator; `verify` against this PC (read-only). OneDrive was not uninstalled anywhere | 204 tests OK (1 skipped); validator PASS; this PC: MISSING (installed for all users) |
+| 2026-12-10 | Windows 11 build 26200 (build PC, unelevated, PowerShell 5.1) | Full suite: plan, providers, adapter, delivery, and the real consumers with fakes in temporary folders; every Windows script through the PowerShell parser; validator (builds a plan for every profile) | 197 tests OK (1 skipped); validator PASS |
+| 2026-12-10 | same | Trial `winvm` bundle in a temporary folder: the entry script refused this PC because its name isn't `winvm`; the bundled runner's `--audit --non-interactive`, started directly, read every node without changing anything | 12 CONVERGED, 4 MISSING, 6 BLOCKED, 1 MANUAL, exit 4: expected, this PC isn't managed |
+| — | Windows VM | **Not yet run:** any `-Apply`, elevated step or SCP delivery | — |

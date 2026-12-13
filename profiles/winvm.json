@@ -6,14 +6,21 @@
     "intended_dns_name": "winvm.lan",
     "model_family": "Virtual Machine",
     "processor": "Virtual Processor",
-    "architecture": "x86",
-    "operating_system": "Windows 11",
+    "architecture": "x64",
+    "operating_system": "windows",
     "enrollment_binding": null
   },
-  "application_groups": ["core", "dev", "remote-access"],
-  "application_includes": ["xcode"],
+  "application_groups": ["core", "dev", "dev-expanded", "win-dev", "remote-access", "homelab-administration", "kubernetes-infrastructure"],
+  "application_includes": [],
   "application_excludes": [],
-  "configuration_groups": ["wireguard"],
-  "configuration_includes": ["bash.example", "smb.storage", "ssh.authorized_keys", "ssh.config", "zsh.example"],
-  "configuration_excludes": []
+  "configuration_groups": ["wireguard", "windows-base", "windows-powershell-full-profile"],
+  "configuration_includes": ["desktop.pinned-apps", "smb.storage", "ssh.authorized_keys", "power.always-on", "ssh.config", "ssh.remote-login"],
+  "configuration_excludes": [],
+  "configuration_settings": {
+    "desktop.pinned-apps": {
+      "taskbar": ["file-explorer", "firefox", "vscode", "terminal", "onepassword", "rustdesk"],
+      "start_menu": ["firefox", "vscode", "terminal", "onepassword", "rustdesk", "file-explorer", "system-settings"]
+    },
+    "wireguard.talos-tunnel": {"allowed_ips": ["10.8.0.0/24", "10.13.0.0/24"]}
+  }
 }

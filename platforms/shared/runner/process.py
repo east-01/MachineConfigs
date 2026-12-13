@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -9,12 +10,24 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from .model import FAILED, Result, status_for_exit_code
 
 
+def resolve(argv: Sequence[str]) -> List[str]:
+    """On Windows, find commands such as `code` that are .cmd files.
+
+    CreateProcess only adds .exe by itself. Callers pass fixed or allowlisted
+    arguments, so a batch file never sees text that cmd.exe could interpret.
+    """
+    command = list(argv)
+    if os.name == "nt" and not os.path.dirname(command[0]):
+        command[0] = shutil.which(command[0]) or command[0]
+    return command
+
+
 def capture(argv: Sequence[str], env: Optional[Dict[str, str]] = None,
             timeout: Optional[float] = 120) -> Tuple[int, str, str]:
     """Run a read-only command and capture its output. Never uses a shell."""
     try:
         completed = subprocess.run(
-            list(argv),
+            resolve(argv),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

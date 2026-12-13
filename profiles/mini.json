@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "id": "mini",
+  "test_profile_for": [
+    "power.remote-shutdown",
+    "powershell.terminal-tab-identity-table",
+    "powershell.terminal-tab-identity"
+  ],
+  "identity": {
+    "hostname": "Ethan-Mini",
+    "intended_dns_name": null,
+    "architecture": "x64",
+    "operating_system": "windows",
+    "enrollment_binding": null
+  },
+  "application_groups": [],
+  "application_includes": [],
+  "application_excludes": [],
+  "configuration_groups": [],
+  "configuration_includes": [
+    "power.remote-shutdown",
+    "powershell.terminal-tab-identity-table",
+    "powershell.terminal-tab-identity"
+  ],
+  "configuration_excludes": [],
+  "configuration_settings": {
+    "power.remote-shutdown": {"allowed_from": ["10.13.0.0/24", "192.168.8.10", "10.8.0.10"]}
+  }
+}

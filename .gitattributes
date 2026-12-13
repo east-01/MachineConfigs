@@ -1,0 +1,3 @@
+# Text files are LF in Git and in every checkout, whatever core.autocrlf says.
+# macOS and Linux scripts break with CRLF, and bundles ship files as checked out.
+* text=auto eol=lf

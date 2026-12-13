@@ -28,7 +28,17 @@ configurations:
           - onepassword.session
     windows:
       kind: wireguard-client-tunnel
-      unsupported_note: Import the TalosVPN tunnel in the WireGuard app; the configurator does not manage Windows tunnels yet.
+      source:
+        type: onepassword-field
+        vault: MachineConfigs
+        item: wireguard_server
+        field: public_key
+      requires:
+        applications:
+          - onepassword-cli
+          - wireguard
+        readiness_checks:
+          - onepassword.session
     linux:
       kind: wireguard-client-tunnel
   wireguard.endpoint-switch:
@@ -51,6 +61,8 @@ configurations:
       requires:
         applications:
           - wireguard
+        configurations:
+          - wireguard.talos-tunnel
     linux:
       kind: wireguard-endpoint-switch
   wireguard.smb-path:
@@ -70,3 +82,15 @@ configurations:
         host: 10.13.0.10
         tcp_port: 445
       handshake_max_age_seconds: 180
+    windows:
+      kind: readiness-check
+      check: wireguard-path
+      tunnel: wireguard.talos-tunnel
+      requires:
+        applications:
+          - wireguard
+        configurations:
+          - wireguard.talos-tunnel
+      target:
+        host: 10.13.0.10
+        tcp_port: 445

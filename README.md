@@ -1,6 +1,6 @@
 # MachineConfigs
 
-Configuration-as-code for personal computers. This foundation keeps machine intent in profiles, logical application identities in a central catalog, and OS mechanisms in platform implementations. macOS is the first operational target; Windows and Linux now have configuration-only runners, but not full application/system provisioning.
+Configuration-as-code for personal computers. This foundation keeps machine intent in profiles, logical application identities in a central catalog, and OS mechanisms in platform implementations. macOS is operational. Windows supports everything macOS does, but has not been applied on a real target yet (see [Windows target](docs/specs/windows-target.md)). Linux handles shell profiles only.
 
 ## Status
 
@@ -26,7 +26,7 @@ py -3 -m venv .\distpy\.venv-build
 .\distpy\.venv-build\Scripts\python.exe .\distpy\build.py --profile mack --bump patch --delivery finish
 ```
 
-Omit `--profile` for an interactive profile menu. Supported arguments are shown by `.\distpy\.venv-build\Scripts\python.exe .\distpy\build.py --help` on Windows (or the corresponding `distpy/.venv-build` Python executable on another host); omitted version and delivery choices are prompted interactively. Existing output for the selected version triggers a default-no overwrite confirmation; automation must pass `--overwrite` to authorize replacement. SCP delivery verifies and extracts on the Mac, replacing `~/mcfg`; any previous directory is retained as `~/mcfg.previous-*`. It does not run configuration.
+Omit `--profile` for an interactive profile menu. Supported arguments are shown by `.\distpy\.venv-build\Scripts\python.exe .\distpy\build.py --help` on Windows (or the corresponding `distpy/.venv-build` Python executable on another host); omitted version and delivery choices are prompted interactively. Existing output for the selected version triggers a default-no overwrite confirmation; automation must pass `--overwrite` to authorize replacement. SCP delivery works for macOS, Windows and Linux targets. It verifies and extracts on the target, replacing `~/mcfg`; any previous directory is retained as `~/mcfg.previous-*`. It does not run configuration.
 
 From a fresh macOS installation, open Terminal and run:
 

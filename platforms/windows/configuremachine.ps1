@@ -67,26 +67,66 @@ if ($Bootstrap) {
     }
 }
 
-# The shared runner needs Python 3.9+. It is a bootstrap prerequisite: report
-# it and stop rather than installing anything.
+# The shared runner needs Python 3.9+. Keep this preflight native PowerShell so
+# it can install the runner's prerequisite before Python is available.
 function Find-Python {
     foreach ($candidate in @(@('py', '-3'), @('python3'), @('python'))) {
         $command = Get-Command $candidate[0] -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
         if (-not $command) { continue }
         $prefix = @($candidate | Select-Object -Skip 1)
-        # The Microsoft Store alias stub prints nothing and fails, so it is rejected here.
-        $probe = & $command.Source @prefix -c 'import sys; print(sys.version_info >= (3, 9))' 2>$null
-        if ($LASTEXITCODE -eq 0 -and "$probe".Trim() -eq 'True') {
+        # Store execution aliases can emit native stderr; don't let the caller's
+        # Stop preference turn that failed candidate into a terminating error.
+        $previousErrorActionPreference = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            $probe = & $command.Source @prefix -c 'import sys; print(sys.version_info >= (3, 9))' 2>$null
+            $probeExitCode = $LASTEXITCODE
+        } catch {
+            $probeExitCode = 1
+        } finally {
+            $ErrorActionPreference = $previousErrorActionPreference
+        }
+        if ($probeExitCode -eq 0 -and "$probe".Trim() -eq 'True') {
             return , (@($command.Source) + $prefix)
         }
     }
     return $null
 }
+function Refresh-ProcessPath {
+    $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    $env:Path = [Environment]::ExpandEnvironmentVariables(
+        (@($machinePath, $userPath) | Where-Object { $_ }) -join ';')
+}
 $python = Find-Python
 if (-not $python) {
-    Write-Output 'Python 3.9 or newer is required and was not found.'
-    Write-Output 'Install it from https://www.python.org/downloads/windows/ (or: winget install Python.Python.3.13), then rerun.'
-    exit 3
+    if ($DryRun -or $Audit) {
+        Write-Output 'Python 3.9 or newer is required and was not found; read-only mode will not install it.'
+        Write-Output 'Install it with: winget install --id Python.Python.3.13 --exact --source winget'
+        exit 3
+    }
+
+    $winget = Get-Command winget.exe -CommandType Application -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if (-not $winget) {
+        Write-Output 'Python 3.9 or newer is required, but Python and winget were not found.'
+        Write-Output 'Install Python from https://www.python.org/downloads/windows/ and rerun.'
+        exit 3
+    }
+    Write-Output 'Python 3.9 or newer is missing; installing Python 3.13 with winget.'
+    & $winget.Source install --id Python.Python.3.13 --exact --source winget `
+        --accept-source-agreements --accept-package-agreements --disable-interactivity
+    if ($LASTEXITCODE -ne 0) {
+        Write-Output "Python installation failed (winget exit code $LASTEXITCODE)."
+        exit 3
+    }
+    Refresh-ProcessPath
+    $python = Find-Python
+    if (-not $python) {
+        Write-Output 'Python installation completed, but Python 3.9 or newer was not found on PATH.'
+        Write-Output 'Open a new PowerShell window and rerun the configurator.'
+        exit 3
+    }
 }
 Write-Output 'Bootstrap checks passed.'
 if ($Bootstrap) { exit 0 }
@@ -103,7 +143,8 @@ if ($DryRun) { $runnerArgs += '--dry-run' }
 elseif ($Audit) { $runnerArgs += '--audit' }
 elseif ($Apply) { $runnerArgs += '--apply' }
 else { $runnerArgs += '--list' }
-foreach ($item in $Only) { $runnerArgs += @('--only', $item) }
+# `powershell -File` passes a,b as one string.
+foreach ($item in ($Only -split ',' | Where-Object { $_ })) { $runnerArgs += @('--only', $item) }
 if ($Json) { $runnerArgs += '--json' }
 if ($NonInteractive) { $runnerArgs += '--non-interactive' }
 $pythonExe = $python[0]
