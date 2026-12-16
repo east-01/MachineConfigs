@@ -2,18 +2,18 @@ schema_version: 1
 configurations:
   bash.example:
     linux:
-      source: unix/bash/profile/example.sh
+      source: {type: repo-file, path: unix/bash/profile/example.sh}
       kind: bash-profile-snippet
       requires: [shell.bash-loader]
       order: 10
     macos:
-      source: unix/bash/profile/example.sh
+      source: {type: repo-file, path: unix/bash/profile/example.sh}
       kind: bash-profile-snippet
       requires: [shell.bash-loader]
       order: 10
   zsh.example:
     macos:
-      source: unix/zsh/profile/example.zsh
+      source: {type: repo-file, path: unix/zsh/profile/example.zsh}
       kind: zsh-profile-snippet
       requires: [shell.zsh-loader]
       order: 10

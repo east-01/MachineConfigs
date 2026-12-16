@@ -26,6 +26,11 @@ CONSUMERS = {
         "ProbeAddress", "CooldownSeconds", "VerificationSeconds")),
     "ssh-authorized-keys": ("ssh-authorized-keys.ps1", ("SourceType", "Vault", "Item", "Section", "Field")),
     "ssh-config": ("ssh-config.ps1", ("Source",)),
+    "ssh-identity": ("ssh-identity.ps1", ("IdentityMode", "Source", "Identity", "Comment")),
+    "ssh-agent": ("ssh-agent.ps1", ("Identity",)),
+    "private-connection": ("private-connection.ps1", ("NetworksBase64",)),
+    "taskbar-settings": ("personalization.ps1", ("Kind", "SettingsBase64")),
+    "system-theme": ("personalization.ps1", ("Kind", "SettingsBase64")),
     "smb-share-mount": ("smb-share-mount.ps1", (
         "Server", "Share", "Vault", "Item", "UsernameField", "PasswordField", "TunnelName", "DriveLetter")),
     "wireguard-client-tunnel": ("wireguard-client-tunnel.ps1", (
@@ -34,6 +39,8 @@ CONSUMERS = {
     "power-settings": ("power-settings.ps1", ("Settings",)),
     "pinned-apps": ("pinned-apps.ps1", ("PinsBase64",)),
     "strip-onedrive": ("strip-onedrive.ps1", ()),
+    "disable-settings-sync": ("disable-settings-sync.ps1", ()),
+    "set-execution-policy": ("set-execution-policy.ps1", ()),
     "wsl": ("wsl.ps1", ()),
     "remote-shutdown": ("remote-shutdown.ps1", ("Account", "AllowedFrom", "Vault", "Item", "Field")),
 }
@@ -118,6 +125,15 @@ class WindowsAdapter(OnePasswordSession, Adapter):
 
     def _argv(self, mode: str, node: dict) -> Optional[List[str]]:
         kind, prompts = node.get("kind"), mode == "apply" and bool(node.get("interactive"))
+        if kind == "path-item":
+            return self._script("path-item.ps1", "-Mode", mode, "-Directory", node["args"][0], prompts=False)
+        if kind == "bin-script":
+            source, command, entry = node["args"]
+            argv = self._script("bin-script.ps1", "-Mode", mode, "-Source", self.bundle_path(source),
+                                "-Command", command, prompts=False)
+            if entry:
+                argv.extend(["-Entry", entry])
+            return argv
         if kind == "powershell-profile-snippet":
             args = node.get("args", [])
             if not args:
@@ -140,6 +156,12 @@ class WindowsAdapter(OnePasswordSession, Adapter):
         args = list(node.get("args", []))
         if kind == "ssh-config":
             args = [str(self.root / args[0])] if args else []
+        elif kind == "ssh-identity":
+            args = [args[0], self.bundle_path(args[1]) if args[1] else "", args[2], args[3]]
+        elif kind == "private-connection":
+            args = [encode(json.loads(args[0]))]
+        elif kind in {"taskbar-settings", "system-theme"}:
+            args = [kind, encode(json.loads(args[0]))]
         elif kind == "power-settings":
             args = [",".join(args)]
         elif kind == "pinned-apps":

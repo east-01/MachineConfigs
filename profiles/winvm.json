@@ -11,13 +11,18 @@
     "enrollment_binding": null
   },
   "configuration_groups": ["core", "dev", "dev-expanded", "win-dev", "remote-access", "homelab-administration", "kubernetes-infrastructure", "wireguard", "windows-base", "windows-powershell-full-profile"],
-  "configuration_includes": ["desktop.pinned-apps", "smb.storage", "ssh.authorized_keys", "power.always-on", "ssh.config", "ssh.remote-login"],
+  "configuration_includes": ["desktop.pinned-apps", "desktop.system-theme", "desktop.taskbar-settings", "smb.storage", "ssh.authorized_keys", "power.always-on", "ssh.config", "ssh.remote-login"],
   "configuration_excludes": [],
   "configuration_settings": {
     "desktop.pinned-apps": {
       "taskbar": ["os.file-explorer", "package.firefox", "package.vscode", "os.terminal", "package.onepassword", "package.rustdesk"],
       "start_menu": ["package.firefox", "package.vscode", "os.terminal", "package.onepassword", "package.rustdesk", "os.file-explorer", "os.system-settings"]
     },
-    "wireguard.talos-tunnel": {"allowed_ips": ["10.8.0.0/24", "10.13.0.0/24"]}
+    "wireguard.talos-tunnel": {"allowed_ips": ["10.8.0.0/24", "10.13.0.0/24"]},
+    "network.private-connection": {
+      "trusted_networks": [
+        {"profile_name": "TalosVPN", "interface_alias": "TalosVPN", "ipv4_subnet": "10.8.0.0/24"}
+      ]
+    }
   }
 }

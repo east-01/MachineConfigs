@@ -30,6 +30,7 @@ configurations:
 | `java-17` | `openjdk-17-jdk` | Universe | [openjdk-17-jdk](https://packages.ubuntu.com/resolute/openjdk-17-jdk) |
 | `prism-launcher` | `prismlauncher` | Multiverse | [prismlauncher](https://packages.ubuntu.com/resolute/prismlauncher) |
 | `steam` | `steam-installer` | Multiverse | [steam-installer](https://packages.ubuntu.com/resolute/steam-installer) |
+| `unison` | `unison` | Universe | [unison](https://packages.ubuntu.com/resolute/unison) |
 | `wireguard` | `wireguard` | Universe | [wireguard](https://packages.ubuntu.com/resolute/wireguard) |
 | `wireshark` | `wireshark` | Universe | [wireshark](https://packages.ubuntu.com/resolute/wireshark) |
 
@@ -40,6 +41,11 @@ APT mappings are deliberately not used when the archive package is an unsuitable
 This is catalog research only. It does not enable archive components, add repositories, run `apt update`, or install packages. A future package executor must validate OS/release/architecture, check component availability, and report missing prerequisites rather than assume resolution.
 
 ## Migration test record
+
+Unison rechecked 2026-12-13 against Canonical's Resolute index:
+2.53+1build1 (depends on `unison-2.53`), above the 2.52.0 floor. Ubuntu 22.04's
+2.51.5 is too old. APT remains probe-only. No Linux installation was run.
+See [Unison evidence/test record](unison.md).
 
 2026-12-13, Windows 11 build 26200, Python 3.13 build venv:
 catalog/profile validation and builder/runner unit tests passed for the new

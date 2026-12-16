@@ -148,6 +148,29 @@ class SelectionTests(unittest.TestCase):
             "z.package": {"depends_on": []}, "a.config": {"depends_on": []},
         }), ["a.config", "z.package"])
 
+    def test_configurations_precede_applications_unless_dependency_requires_otherwise(self):
+        self.assertEqual(topological_order({
+            "a.application": {"depends_on": [], "section": "Applications"},
+            "z.configuration": {"depends_on": [], "section": "Configurations"},
+            "needed.application": {"depends_on": [], "section": "Applications"},
+            "dependent.configuration": {"depends_on": ["needed.application"], "section": "Configurations"},
+        }), ["z.configuration", "a.application", "needed.application", "dependent.configuration"])
+
+    def test_winvm_lean_retains_essential_packages_and_configuration_features(self):
+        profile = json.loads((ROOT / "profiles/winvm-lean.json").read_text(encoding="utf-8"))
+        config_ids, definitions = resolve_machine_selections(profile)
+        package_ids = {item for item in config_ids
+                       if definitions.get(item, {}).get("windows", {}).get("kind") == "package"}
+        self.assertEqual(package_ids, {
+            "package.onepassword", "package.onepassword-cli", "package.firefox",
+            "package.git", "package.vscode", "package.node-24",
+            "package.python-3.13", "package.uv", "package.chocolatey",
+            "package.unison", "package.wireguard",
+        })
+        self.assertIn("windows.powershell-execution-policy", config_ids)
+        self.assertIn("windows.strip-onedrive", config_ids)
+        self.assertIn("windows.disable-settings-sync", config_ids)
+
     def test_mack_execution_plan_orders_the_mixed_pool(self):
         plan = mack_plan()
         ids = [node["id"] for node in plan["nodes"]]
@@ -256,7 +279,7 @@ class SelectionTests(unittest.TestCase):
     def test_unsupported_kind_stays_visible_instead_of_failing_the_build(self):
         plan = build_execution_plan(
             "test", "linux", ["ssh.config"],
-            {"ssh.config": {"linux": {"kind": "ssh-config", "source": "ssh/extended.conf"}}},
+            {"ssh.config": {"linux": {"kind": "ssh-config", "source": {"type": "repo-file", "path": "ssh/extended.conf"}}}},
         )
         node = plan["nodes"][0]
         self.assertFalse(node["supported"])
@@ -305,7 +328,7 @@ class SelectionTests(unittest.TestCase):
                 "powershell.base64-tools": {
                     "windows": {
                         "kind": "powershell-profile-snippet",
-                        "source": "windows/powershell/profile/base64-tools.ps1",
+                        "source": {"type": "repo-file", "path": "windows/powershell/profile/base64-tools.ps1"},
                     }
                 }
             },
@@ -322,7 +345,7 @@ class SelectionTests(unittest.TestCase):
                 "powershell.base64-tools",
                 "windows-powershell-workstation",
                 "powershell-profile-snippet",
-                "windows/powershell/profile/base64-tools.ps1",
+                "repo-file: windows/powershell/profile/base64-tools.ps1",
             )],
         )
 
@@ -378,7 +401,7 @@ class SelectionTests(unittest.TestCase):
         )
         for config_id, definition in configurations.items():
             if (definition.get("windows") or {}).get("kind") == "powershell-profile-snippet":
-                source = ROOT / "config" / definition["windows"]["source"]
+                source = ROOT / "config" / definition["windows"]["source"]["path"]
                 self.assertTrue(source.is_file(), config_id)
 
     def test_onepassword_secret_definition_is_never_copied_into_bundle(self):
@@ -490,7 +513,7 @@ class UnifiedCatalogTests(unittest.TestCase):
     def test_requires_closure_and_sources(self):
         definitions = {
             "ssh.keys": {"windows": {"kind": "future", "requires": ["onepassword.session"],
-                                    "source": {"type": "onepassword-field"}}},
+                                    "source": {"type": "onepassword-field", "vault": "v", "item": "i", "field": "f"}}},
             "onepassword.session": {"windows": {"kind": "onepassword-session", "requires": ["package.cli"]}},
             "package.cli": {"windows": {"kind": "package", "provider": "winget", "package": "Vendor.Cli",
                                        "requires": ["package.desktop"]}},
@@ -509,6 +532,43 @@ class UnifiedCatalogTests(unittest.TestCase):
             for trait in ("live_testable", "reapply_on_failed", "replace_on_drift", "section",
                           "interactive", "elevation", "refresh_on_apply", "advisory"):
                 self.assertIn(trait, node)
+
+    def test_unison_windows_requires_external_identity_and_agent(self):
+        definitions = {
+            "package.unison": {"windows": {"kind": "package", "provider": "winget", "package": "Vendor.Unison"}},
+            "ssh.identity": {"windows": {
+                "kind": "ssh-identity", "mode": "existing", "identity": "id_ed25519",
+                "comment": "mulle@winvm",
+                "source": {"type": "external-file", "root": "machine-secrets", "path": "sshkeys/winvm"},
+                "source_path": "sshkeys/winvm",
+            }},
+            "ssh.agent": {"windows": {"kind": "ssh-agent", "identity": "id_ed25519",
+                                      "requires": ["ssh.identity"]}},
+            "ssh.config": {"windows": {"kind": "ssh-config",
+                                       "source": {"type": "repo-file", "path": "ssh/extended.conf"}}},
+            "unison.unattended": {"windows": {"kind": "unison-hub-login", "hub": "golth",
+                                              "requires": ["package.unison", "ssh.config", "ssh.agent"]}},
+        }
+        ids, effective, sources = self.resolve(definitions, ["unison.unattended"])
+        plan = build_execution_plan("test", "windows", ids, effective, sources)
+        by_id = {node["id"]: node for node in plan["nodes"]}
+        self.assertEqual(by_id["ssh.identity"]["args"],
+                         ["existing", "external/machine-secrets/sshkeys/winvm", "id_ed25519", "mulle@winvm"])
+        self.assertIn("ssh.identity", by_id["ssh.agent"]["depends_on"])
+        self.assertIn("ssh.agent", by_id["unison.unattended"]["depends_on"])
+        self.assertTrue(by_id["ssh.agent"]["interactive"])
+
+    def test_generate_identity_does_not_require_packaging_external_keys(self):
+        definitions = {
+            "ssh.identity": {"windows": {
+                "kind": "ssh-identity", "mode": "generate", "identity": "id_ed25519",
+                "comment": "mulle@winvm",
+                "source": {"type": "external-file", "root": "machine-secrets", "path": "sshkeys/winvm"},
+            }},
+        }
+        ids, effective, sources = self.resolve(definitions, ["ssh.identity"])
+        plan = build_execution_plan("test", "windows", ids, effective, sources)
+        self.assertEqual(plan["nodes"][0]["args"], ["generate", "", "id_ed25519", "mulle@winvm"])
 
     def test_cycles_unknown_and_exclusion_conflicts(self):
         for dependencies, excludes, message in (
@@ -674,7 +734,7 @@ class UnifiedCatalogTests(unittest.TestCase):
     def test_snippets_are_individual_and_loaders_derive_sorted_members(self):
         definitions = {
             "shell.zsh-loader": {"macos": {"kind": "zsh-profile-loader"}},
-            **{identifier: {"macos": {"kind": "zsh-profile-snippet", "source": source, "order": order,
+            **{identifier: {"macos": {"kind": "zsh-profile-snippet", "source": {"type": "repo-file", "path": source}, "order": order,
                                       "requires": ["shell.zsh-loader"]}}
                for identifier, source, order in (("zsh.z", "z.zsh", 1), ("zsh.b", "b.zsh", 0),
                                                   ("zsh.a", "a.zsh", 0))},
@@ -698,7 +758,7 @@ class UnifiedCatalogTests(unittest.TestCase):
     def test_ssh_config_refreshes_to_adopt_unrecorded_matching_files(self):
         for platform in ("macos", "windows"):
             node = build_execution_plan("t", platform, ["ssh.config"], {
-                "ssh.config": {platform: {"kind": "ssh-config", "source": "ssh/extended.conf"}},
+                "ssh.config": {platform: {"kind": "ssh-config", "source": {"type": "repo-file", "path": "ssh/extended.conf"}}},
             })["nodes"][0]
             self.assertTrue(node["refresh_on_apply"])
             self.assertTrue(node["replace_on_drift"])
@@ -709,21 +769,26 @@ class UnifiedCatalogTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             configs, groups = root / "catalog/configs", root / "catalog/groups"
-            configs.mkdir(parents=True)
+            nested = configs / "profiles"
+            nested.mkdir(parents=True)
             groups.mkdir()
             (configs / "one.yaml").write_text(yaml.safe_dump({"configurations": {"a.config": {"windows": {"kind": "future"}}}}))
+            nested_catalog = nested / "two.yaml"
+            nested_catalog.write_text("configurations:\n  b.config:\n    windows:\n      kind: future\n")
             (groups / "one.yaml").write_text("g: [a.config]\n")
-            (groups / "two.yaml").write_text("h: [a.config]\n")
+            (groups / "two.yaml").write_text("h: [b.config]\n")
             with patch.object(build, "ROOT", root):
-                self.assertEqual(set(load_configuration_catalogs()[1]), {"g", "h"})
+                definitions, loaded_groups = load_configuration_catalogs()
+                self.assertEqual(set(definitions), {"a.config", "b.config"})
+                self.assertEqual(loaded_groups, {"g": ["a.config"], "h": ["b.config"]})
                 (groups / "two.yaml").write_text("g: [a.config]\n")
                 with self.assertRaisesRegex(ValueError, "Group names"):
                     load_configuration_catalogs()
                 (groups / "two.yaml").unlink()
-                (configs / "two.yaml").write_text((configs / "one.yaml").read_text())
+                nested_catalog.write_text((configs / "one.yaml").read_text())
                 with self.assertRaisesRegex(ValueError, "defined more than once"):
                     load_configuration_catalogs()
-                (configs / "two.yaml").write_text("configurations:\n  invalid: {}\n")
+                nested_catalog.write_text("configurations:\n  invalid: {}\n")
                 with self.assertRaisesRegex(ValueError, "dot"):
                     load_configuration_catalogs()
 

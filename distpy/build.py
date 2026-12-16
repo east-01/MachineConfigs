@@ -12,6 +12,7 @@ import os
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
@@ -23,6 +24,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import yaml
+import sources
 from rich.console import Console
 from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
@@ -178,6 +180,11 @@ PLATFORMS = ("macos", "windows", "linux")
 # Keys a profile's `configuration_settings` may override, per kind. Anything
 # else (kind, requires, 1Password references) stays catalog-owned.
 OVERRIDABLE_SETTINGS: dict[str, set[str]] = {
+    "unison-hub-login": {"hub"},
+    "ssh-identity": {"mode", "source_path", "comment"},
+    "private-connection": {"trusted_networks"},
+    "taskbar-settings": {"search", "widgets", "resume"},
+    "system-theme": {"mode"},
     "wireguard-client-tunnel": {"allowed_ips", "endpoint_host", "endpoint_port", "keepalive_seconds"},
     "wireguard-endpoint-switch": {
         "lan_endpoint", "relay_endpoint", "probe_address", "cooldown_seconds", "verification_seconds",
@@ -231,6 +238,11 @@ CONSUMERS: dict[tuple[str, str], dict] = {
     ("windows", "ssh-authorized-keys"): {
         "interactive": True, "elevation": "uac-per-operation", "refresh_on_apply": True},
     ("windows", "ssh-config"): {},
+    ("windows", "ssh-identity"): {"interactive": True},
+    ("windows", "ssh-agent"): {"interactive": True},
+    ("windows", "private-connection"): {"interactive": True, "elevation": "uac-per-operation"},
+    ("windows", "taskbar-settings"): {},
+    ("windows", "system-theme"): {},
     ("windows", "smb-share-mount"): {},
     ("windows", "wireguard-client-tunnel"): {"interactive": True, "elevation": "uac-per-operation"},
     ("windows", "remote-login"): {"interactive": True, "elevation": "uac-per-operation"},
@@ -238,6 +250,8 @@ CONSUMERS: dict[tuple[str, str], dict] = {
     ("windows", "wireguard-endpoint-switch"): {"interactive": True, "elevation": "uac-per-operation"},
     ("windows", "pinned-apps"): {"interactive": True, "elevation": "uac-per-operation"},
     ("windows", "strip-onedrive"): {"interactive": True, "elevation": "uac-per-operation"},
+    ("windows", "disable-settings-sync"): {"interactive": True, "elevation": "uac-per-operation"},
+    ("windows", "set-execution-policy"): {},
     ("windows", "wsl"): {"interactive": True, "elevation": "uac-per-operation"},
     ("windows", "remote-shutdown"): {
         "interactive": True, "elevation": "uac-per-operation", "refresh_on_apply": True},
@@ -263,6 +277,11 @@ for _platform, _shells in {
             replace_on_drift=True, refresh_on_apply=True)
 for _platform in ("macos", "windows"):
     CONSUMERS[(_platform, "ssh-config")].update(replace_on_drift=True, refresh_on_apply=True)
+for _platform in PLATFORMS:
+    CONSUMERS[(_platform, "bin-script")] = {"replace_on_drift": True, "refresh_on_apply": True}
+    CONSUMERS[(_platform, "path-item")] = (
+        {} if _platform == "windows" else {"replace_on_drift": True, "refresh_on_apply": True})
+    CONSUMERS[(_platform, "unison-hub-login")] = {"section": "Readiness checks"}
 SUPPORTED_CONFIG_KINDS: dict[str, set[str]] = {}
 for (_platform, _kind) in CONSUMERS:
     SUPPORTED_CONFIG_KINDS.setdefault(_platform, set()).add(_kind)
@@ -275,7 +294,7 @@ POWER_SETTINGS = {
 
 
 def topological_order(nodes: dict[str, dict]) -> list[str]:
-    """Order configurations dependency-first, breaking independent ties by ID."""
+    """Order configurations dependency-first, then applications, by ID within each."""
     for identifier, node in nodes.items():
         for dependency in node.get("depends_on", []):
             if dependency not in nodes:
@@ -286,19 +305,19 @@ def topological_order(nodes: dict[str, dict]) -> list[str]:
         for dependency in dependencies:
             dependents[dependency].append(identifier)
 
-    def priority(identifier: str) -> str:
-        return identifier
+    def priority(identifier: str) -> tuple[int, str]:
+        return (1 if nodes[identifier].get("section") == "Applications" else 0, identifier)
 
-    ready = [priority(identifier) for identifier, deps in remaining.items() if not deps]
+    ready = [(priority(identifier), identifier) for identifier, deps in remaining.items() if not deps]
     heapq.heapify(ready)
     ordered: list[str] = []
     while ready:
-        identifier = heapq.heappop(ready)
+        _, identifier = heapq.heappop(ready)
         ordered.append(identifier)
         for dependent in dependents[identifier]:
             remaining[dependent].discard(identifier)
             if not remaining[dependent]:
-                heapq.heappush(ready, priority(dependent))
+                heapq.heappush(ready, (priority(dependent), dependent))
     if len(ordered) != len(nodes):
         cyclic = sorted(set(nodes) - set(ordered))
         raise ValueError(f"Dependency cycle among: {', '.join(cyclic)}.")
@@ -455,6 +474,26 @@ def _valid_https_url(value: Any) -> bool:
         return False
 
 
+def validate_path_directory(platform: str, value: Any) -> None:
+    if not isinstance(value, str) or not value or _has_control_characters(value):
+        raise ValueError("path-item needs a directory.")
+    if ".." in value.replace("\\", "/").split("/"):
+        raise ValueError("path-item directory may not contain '..'.")
+    if platform == "windows":
+        if (not re.match(r"^(?:%(?:LOCALAPPDATA|USERPROFILE|ProgramFiles|ProgramFiles\(x86\))%(?:\\|$)|[A-Za-z]:\\)", value, re.I)
+                or re.search(r"%", re.sub(r"^%[^%]+%", "", value)) or ";" in value):
+            raise ValueError("Unsupported Windows path-item directory.")
+    elif not value.startswith(("~/", "/")) or any(c in value for c in "$`\\:\n"):
+        raise ValueError("Unsupported Unix path-item directory.")
+
+
+def path_snippet(directory: str) -> str:
+    # Quote all literal content; expand only the leading home marker.
+    path = ('"$HOME"/' + shlex.quote(directory[2:]) if directory.startswith("~/")
+            else shlex.quote(directory))
+    return f'export PATH="$PATH":{path}\n'
+
+
 def validate_configuration_spec(platform: str, config_id: str, spec: dict) -> None:
     """Validate shared catalog contracts, including the runner's probe allowlist."""
     requirements = spec.get("requires", [])
@@ -464,12 +503,82 @@ def validate_configuration_spec(platform: str, config_id: str, spec: dict) -> No
     ):
         raise ValueError(f"Configuration '{config_id}' requires must be a list of IDs.")
     source = spec.get("source")
+    if "source" in spec:
+        sources.validate_source(source)
+    if spec.get("kind") == "ssh-identity":
+        mode = spec.get("mode", "existing")
+        if not isinstance(mode, str) or mode not in {"existing", "generate"}:
+            raise ValueError(f"Configuration '{config_id}' mode must be existing or generate.")
+        identity = spec.get("identity", "id_ed25519")
+        if not isinstance(identity, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", identity):
+            raise ValueError(f"Configuration '{config_id}' needs a safe identity filename.")
+        comment = spec.get("comment", "")
+        if (not isinstance(comment, str) or not comment.strip() or len(comment) > 256
+                or _has_control_characters(comment)):
+            raise ValueError(f"Configuration '{config_id}' needs a nonempty printable key comment (maximum 256 characters).")
+        if mode == "existing":
+            source = {**source, "path": spec.get("source_path", source.get("path"))}
+            sources.validate_source(source)
+            if source.get("type") != "external-file":
+                raise ValueError(f"Configuration '{config_id}' needs an external keypair source.")
+            if source.get("path") in {"", ".", ".."}:
+                raise ValueError(f"Configuration '{config_id}' needs a keypair subdirectory.")
+        elif "source_path" in spec:
+            sources.relative_path(spec["source_path"])
     if (isinstance(source, dict) and str(source.get("type", "")).startswith("onepassword-")
             and "onepassword.session" not in requirements):
         raise ValueError(f"Configuration '{config_id}' must require onepassword.session.")
     kind = spec.get("kind")
     if not isinstance(kind, str) or not kind or _has_control_characters(kind):
         raise ValueError(f"Configuration '{config_id}' requires a valid kind.")
+    if kind == "path-item":
+        validate_path_directory(platform, spec.get("directory"))
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", config_id) or config_id in {".", ".."}:
+            raise ValueError("path-item needs a filename-safe configuration ID.")
+    if kind == "private-connection":
+        networks = spec.get("trusted_networks")
+        if not isinstance(networks, list):
+            raise ValueError(f"'{config_id}' trusted_networks must be a list.")
+        aliases = set()
+        for network in networks:
+            if (not isinstance(network, dict)
+                    or set(network) != {"profile_name", "interface_alias", "ipv4_subnet"}):
+                raise ValueError(f"'{config_id}' trusted network entries need profile_name, interface_alias, and ipv4_subnet.")
+            for key in ("profile_name", "interface_alias"):
+                value = network.get(key)
+                if (not isinstance(value, str) or not value.strip()
+                        or _has_control_characters(value) or len(value) > 128):
+                    raise ValueError(f"'{config_id}' has an invalid trusted-network {key}.")
+            try:
+                ipaddress.IPv4Network(network["ipv4_subnet"], strict=True)
+            except (ValueError, TypeError):
+                raise ValueError(f"'{config_id}' trusted network ipv4_subnet must be a strict IPv4 CIDR.") from None
+            match_key = (network["interface_alias"].casefold(), network["profile_name"].casefold())
+            if match_key in aliases:
+                raise ValueError(f"'{config_id}' trusted networks contain a duplicate interface/profile match.")
+            aliases.add(match_key)
+    if kind == "taskbar-settings":
+        if (spec.get("search") != "hide"
+                or not isinstance(spec.get("widgets"), bool)
+                or not isinstance(spec.get("resume"), bool)):
+            raise ValueError(f"'{config_id}' requires search: hide and boolean widgets/resume values.")
+    if kind == "system-theme" and (
+            not isinstance(spec.get("mode"), str) or spec.get("mode") not in {"dark", "light"}):
+        raise ValueError(f"'{config_id}' mode must be dark or light.")
+    if kind == "bin-script":
+        if (not isinstance(spec.get("command"), str)
+                or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", spec["command"])
+                or spec.get("interpreter") != "python"):
+            raise ValueError(f"bin-script '{config_id}' needs a safe command and interpreter: python.")
+        sources.bundle_path(source)
+        if "entry" in spec:
+            sources.relative_path(spec["entry"])
+        if "path.machineconfigs-bin" not in requirements:
+            raise ValueError(f"bin-script '{config_id}' must require path.machineconfigs-bin.")
+    if kind == "unison-hub-login" and (
+            not isinstance(spec.get("hub"), str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", spec["hub"])):
+        raise ValueError(f"'{config_id}' needs a safe SSH hub alias.")
     if kind == "package":
         provider = spec.get("provider")
         if not isinstance(provider, str) or provider not in PACKAGE_PROVIDERS.get(platform, set()):
@@ -595,6 +704,10 @@ def consumer_args(platform: str, config_id: str, spec: dict, config_defs: dict[s
     """
     kind = spec.get("kind")
     source = spec.get("source")
+    if kind == "path-item":
+        return [spec["directory"]]
+    if kind == "bin-script":
+        return [sources.bundle_path(source), spec["command"], spec.get("entry", "")]
     if kind == "ssh-authorized-keys":
         if not isinstance(source, dict) or source.get("type") not in {
             "onepassword-field", "onepassword-attachment"
@@ -619,7 +732,7 @@ def consumer_args(platform: str, config_id: str, spec: dict, config_defs: dict[s
         _require_text(source, ("vault", "item", "field"),
                       f"Configuration '{config_id}' has an incomplete 1Password source.")
         return [account, ",".join(allowed_from), source["vault"], source["item"], source["field"]]
-    if kind in {"remote-login", "strip-onedrive", "wsl"}:
+    if kind in {"remote-login", "strip-onedrive", "disable-settings-sync", "set-execution-policy", "wsl"}:
         return []
     if kind == "pinned-apps":
         return pinned_apps_args(platform, config_id, spec, config_defs)
@@ -637,9 +750,35 @@ def consumer_args(platform: str, config_id: str, spec: dict, config_defs: dict[s
             args.append(f"{name}={value}")
         return args
     if kind == "ssh-config":
-        if not isinstance(source, str):
-            raise ValueError(f"Configuration '{config_id}' requires a source payload.")
-        return [f"config/{source}"]
+        return [sources.bundle_path(source)]
+    if kind == "private-connection":
+        networks = spec.get("trusted_networks")
+        if not isinstance(networks, list):
+            raise ValueError(f"'{config_id}' trusted_networks must be a list.")
+        return [json.dumps(networks, separators=(",", ":"))]
+    if kind == "taskbar-settings":
+        return [json.dumps({
+            "search": spec["search"],
+            "widgets": spec["widgets"],
+            "resume": spec["resume"],
+        }, separators=(",", ":"))]
+    if kind == "system-theme":
+        return [json.dumps({"mode": spec["mode"]}, separators=(",", ":"))]
+    if kind == "ssh-identity":
+        mode = spec.get("mode", "existing")
+        identity = spec.get("identity", "id_ed25519")
+        comment = spec.get("comment", "")
+        if not isinstance(identity, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", identity):
+            raise ValueError(f"Configuration '{config_id}' needs a safe identity filename.")
+        if mode == "generate":
+            return [mode, "", identity, comment]
+        selected_source = {**source, "path": spec.get("source_path", source.get("path"))}
+        return [mode, sources.bundle_path(selected_source), identity, comment]
+    if kind == "ssh-agent":
+        identity = spec.get("identity", "id_ed25519")
+        if not isinstance(identity, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", identity):
+            raise ValueError(f"Configuration '{config_id}' needs a safe identity filename.")
+        return [identity]
     if kind == "smb-share-mount":
         if not isinstance(source, dict) or source.get("type") != "onepassword-field":
             raise ValueError(f"Configuration '{config_id}' has an invalid SMB credential reference.")
@@ -702,6 +841,8 @@ def consumer_args(platform: str, config_id: str, spec: dict, config_defs: dict[s
 def readiness_args(check_id: str, spec: dict, platform: str = "macos",
                    config_defs: dict[str, dict] | None = None) -> list[str]:
     check = spec.get("kind")
+    if check == "unison-hub-login":
+        return [spec["hub"]]
     if check == "wireguard-path":
         target = spec.get("target")
         tunnel_name = _tunnel_name_of(f"readiness check {check_id}", spec, platform, config_defs or {})
@@ -774,7 +915,7 @@ def build_execution_plan(
             node["detail"] = spec["launch"]
         elif isinstance(kind, str) and kind.endswith("-profile-snippet"):
             source, order = spec.get("source"), spec.get("order")
-            if (not isinstance(source, str) or not source or not isinstance(order, int)
+            if (not isinstance(source, dict) or source.get("type") not in sources.FILE_TYPES or not isinstance(order, int)
                     or isinstance(order, bool) or order < 0):
                 raise ValueError(f"Configuration '{config_id}' requires a source and numeric order.")
             loader_kind = kind.removesuffix("-snippet") + "-loader"
@@ -782,13 +923,22 @@ def build_execution_plan(
                        if config_defs.get(dep, {}).get(platform, {}).get("kind") == loader_kind]
             if len(loaders) != 1:
                 raise ValueError(f"Snippet '{config_id}' must require exactly one {loader_kind}.")
-            node["args"] = [f"config/{source}", str(order)]
+            node["args"] = [sources.bundle_path(source), str(order)]
         elif isinstance(kind, str) and kind.endswith("-profile-loader"):
             node["members"] = []
         elif traits.get("section") == "Readiness checks":
             node["args"] = readiness_args(config_id, spec, platform, config_defs)
         elif node["supported"]:
             node["args"] = consumer_args(platform, config_id, spec, config_defs)
+        if kind == "path-item" and platform != "windows":
+            loaders = [dep for dep in node["depends_on"]
+                       if str(config_defs.get(dep, {}).get(platform, {}).get("kind", "")).endswith("-profile-loader")]
+            if not loaders:
+                raise ValueError(f"path-item '{config_id}' must require at least one shell loader.")
+            node["path_members"] = [
+                {"id": config_id, "source": f"generated/path/{config_id}.{config_defs[dep][platform]['kind'].split('-')[0]}",
+                 "order": 0, "loader": dep, "content": path_snippet(spec["directory"])}
+                for dep in loaders]
         if not node["supported"]:
             node["detail"] = (spec.get("unsupported_note")
                                or f"configuration kind '{kind}' has no {platform} consumer")
@@ -801,11 +951,15 @@ def build_execution_plan(
                 node["depends_on"] + pinned_app_edges(platform, config_id, spec, nodes, config_defs)))
         if str(node["kind"]).endswith("-profile-loader"):
             snippet_kind = node["kind"].removesuffix("-loader") + "-snippet"
+            path_members = [
+                {key: member[key] for key in ("id", "source", "order")}
+                for other in nodes.values() for member in other.get("path_members", [])
+                if member["loader"] == config_id]
             node["members"] = sorted([
-                {"id": item, "source": other["args"][0], "order": int(other["args"][1])}
+                {"id": item, "source": other["args"][0], "order": int(other["args"][1]) + bool(path_members)}
                 for item, other in nodes.items()
                 if other["kind"] == snippet_kind and config_id in other["depends_on"]
-            ], key=lambda member: (member["order"], member["id"]))
+            ] + path_members, key=lambda member: (member["order"], member["id"]))
 
     order = topological_order(nodes)
     return {
@@ -827,7 +981,7 @@ def load_configuration_catalogs() -> tuple[dict[str, dict], dict[str, list[str]]
     config_root = ROOT / "catalog" / "configs"
     configurations: dict[str, dict] = {}
     if config_root.exists():
-        for path in sorted(config_root.glob("*.yaml")):
+        for path in sorted(config_root.rglob("*.yaml")):
             document = load_yaml(path)
             entries = document.get("configurations")
             if not isinstance(entries, dict):
@@ -868,7 +1022,12 @@ def validate_test_profile_selection(
             or not all(isinstance(item, str) and item in config_defs for item in tested)
             or len(set(tested)) != len(tested)):
         raise ValueError("test_profile_for must name unique cataloged configurations.")
-    if profile.get("configuration_groups") or profile.get("configuration_includes") != tested:
+    direct = profile.get("configuration_includes", [])
+    selected_groups = profile.get("configuration_groups", [])
+    if selected_groups:
+        _, groups = load_configuration_catalogs()
+        direct = resolve_selection(direct, selected_groups, [], groups, set(config_defs))
+    if set(direct) != set(tested):
         raise ValueError("A test profile selects only what test_profile_for names, plus requirements.")
     platform = profile["identity"]["operating_system"]
     expected: set[str] = set()
@@ -980,15 +1139,34 @@ def build_selection_tables(
         pins = [f"{surface}: {', '.join(map(str, platform_definition[surface]))}"
                 for surface in ("taskbar", "start_menu")
                 if isinstance(platform_definition.get(surface), list)]
+        source = platform_definition.get("source")
+        if platform_definition.get("kind") == "ssh-identity":
+            source = (None if platform_definition.get("mode", "existing") == "generate"
+                      else {**source, "path": platform_definition.get("source_path", source.get("path"))})
+            source_text = "generate new identity" if platform_definition.get("mode", "existing") == "generate" \
+                else source_description(source)
+        else:
+            source_text = source_description(source)
         config_table.add_row(
             CONSUMERS.get((platform, platform_definition.get("kind")), {}).get("section", "Configurations"),
             config_id,
             ", ".join(config_sources.get(config_id, [])),
             str(platform_definition.get("kind", "NO PLATFORM DEFINITION")),
-            "; ".join(pins) or str(platform_definition.get("source") or platform_definition.get("url")
+            "; ".join(pins) or source_text or str(platform_definition.get("url")
                                   or platform_definition.get("package", "—")),
         )
     return config_table
+
+
+def source_description(source: Any) -> str:
+    if not source:
+        return ""
+    sources.validate_source(source)
+    if source["type"] == "repo-file":
+        return "repo-file: " + source["path"]
+    if source["type"] == "external-file":
+        return f"external-file: {source['root']}/{source['path']}"
+    return source["type"]
 
 
 def build_readiness_table(plan: dict) -> Table:
@@ -1023,28 +1201,50 @@ def safe_copy_selected_config(
     platform_spec = definition.get(platform)
     if not isinstance(platform_spec, dict):
         raise ValueError(f"Configuration '{config_id}' has no definition for {platform}.")
-    # Secret-backed configurations carry only references. Their values are
-    # fetched on the target machine and must never enter distributions.
     source_value = platform_spec.get("source")
-    if not isinstance(source_value, str):
+    if source_value is None and "source" not in platform_spec:
         return []
-    if not source_value:
-        raise ValueError(f"Configuration '{config_id}' has an empty source path.")
-    config_root = (ROOT / "config").resolve()
-    source = (config_root / source_value).resolve()
-    try:
-        relative = source.relative_to(config_root)
-    except ValueError as error:
-        raise ValueError(f"Configuration source escapes config/: {source_value}") from error
-    if not source.exists():
-        raise ValueError(f"Configuration source does not exist: config/{source_value}")
-    destination = payload / "config" / relative
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    if source.is_dir():
-        shutil.copytree(source, destination, dirs_exist_ok=True)
-        return [f"config/{relative.as_posix()}/{path.relative_to(source).as_posix()}" for path in source.rglob("*") if path.is_file()]
-    shutil.copy2(source, destination)
-    return [f"config/{relative.as_posix()}"]
+    if platform_spec.get("kind") == "bin-script":
+        _, path = sources.resolve_source(ROOT, source_value)
+        entry = platform_spec.get("entry")
+        if entry is not None:
+            sources.relative_path(entry)
+        if path.is_dir():
+            if not entry or not (path / entry).is_file():
+                raise ValueError(f"bin-script '{config_id}' needs an existing entry inside its source directory.")
+            sources.assert_unlinked(path / entry)
+        elif entry:
+            raise ValueError(f"bin-script '{config_id}' entry is only valid for a directory source.")
+    if platform_spec.get("kind") == "ssh-identity":
+        if platform_spec.get("mode", "existing") == "generate":
+            return []
+        source_value = {**source_value, "path": platform_spec.get("source_path", source_value.get("path"))}
+    copied = sources.copy_source(ROOT, source_value, payload)
+    return copied
+
+
+def external_provenance(config_ids: list[str], definitions: dict, platform: str, payload: Path | None = None) -> list[dict]:
+    roots: dict[str, dict] = {}
+    for config_id in config_ids:
+        spec = definitions[config_id].get(platform, {})
+        selected_sources = [spec.get("source")]
+        if spec.get("kind") == "ssh-identity":
+            if spec.get("mode", "existing") == "generate":
+                continue
+            selected_sources[0] = {**selected_sources[0],
+                                   "path": spec.get("source_path", selected_sources[0].get("path"))}
+        for source in selected_sources:
+            if not isinstance(source, dict) or source.get("type") != "external-file":
+                continue
+            base, _ = sources.resolve_source(ROOT, source)
+            name = source["root"]
+            if name not in roots:
+                revision, state = sources.git_state(base)
+                roots[name] = {"root": name, "revision": revision, "state": state, "files": {}}
+            for local, relative in sources.source_files(ROOT, source):
+                roots[name]["files"][relative] = file_hash(payload / relative if payload else local)
+    return [{**root, "files": [{"path": path, "sha256": digest} for path, digest in sorted(root["files"].items())]}
+            for _, root in sorted(roots.items())]
 
 
 def source_revision() -> tuple[str | None, str]:
@@ -1244,6 +1444,11 @@ prerequisites are satisfied; everything else is reported, never upgraded or remo
         config_defs,
         config_sources,
     )
+    for node in plan["nodes"]:
+        for member in node.get("path_members", []):
+            generated = payload / member["source"]
+            generated.parent.mkdir(parents=True, exist_ok=True)
+            generated.write_text(member["content"], encoding="utf-8", newline="\n")
     write_execution_plan(payload, plan)
     return copied_config_files
 
@@ -1816,6 +2021,15 @@ def main() -> int:
         CONSOLE.print(build_readiness_table(build_execution_plan(
             profile_id, platform, config_ids, config_defs, config_sources,
         )))
+        external_review = external_provenance(config_ids, config_defs, platform)
+        if external_review:
+            table = Table(title="External payload review")
+            table.add_column("Root / bundle file")
+            table.add_column("SHA-256")
+            for root in external_review:
+                for entry in root["files"]:
+                    table.add_row(entry["path"], entry["sha256"])
+            CONSOLE.print(table)
         if not args.non_interactive and not CONSOLE.input("Continue with this build? (Y/n) ").strip().lower() in ("", "y", "yes"):
             CONSOLE.print("Build cancelled.")
             return 1
@@ -1846,6 +2060,8 @@ def main() -> int:
                 "configuration_files": sorted(copied_config_files),
                 "source_revision": revision,
                 "source_tree_state": tree_state,
+                "build_machine": socket.gethostname(),
+                "external_sources": external_provenance(config_ids, config_defs, platform, payload),
                 "built_at_utc": datetime.now(timezone.utc).isoformat(),
                 "files": hashed_files,
             }

@@ -1,6 +1,7 @@
 """1Password CLI session handling shared by the macOS and Windows adapters."""
 from __future__ import annotations
 
+import getpass
 import json
 import os
 import re
@@ -21,6 +22,7 @@ WINDOWS_SESSION_LINE = re.compile(
     r'^(?:\$env:|set |export )(OP_SESSION_[A-Za-z0-9_]+) ?= ?"?([A-Za-z0-9_-]+)"?;?(?:\s*#.*)?$',
     re.IGNORECASE)
 OP_ACCOUNT_ADD_HINT = "op account add --address my.1password.com --email <your 1Password email>"
+OP_ACCOUNT_ADD_FAILED = "1Password account setup was not completed; no account was confirmed."
 
 
 def detect_op_mode(environ=None) -> str:
@@ -88,7 +90,7 @@ class OnePasswordSession:
             return Result(
                 MISSING,
                 "this session cannot use the 1Password desktop app (SSH) and no account is set up "
-                f"for password sign-in; run once by hand: {OP_ACCOUNT_ADD_HINT}",
+                "for password sign-in; --apply can set one up interactively",
             )
         # `op whoami` reports the session only; it reads no vault items.
         code, _, _ = process.capture([op, "whoami"], env=self.op_env(), timeout=30)
@@ -110,21 +112,26 @@ class OnePasswordSession:
 
     def live_test(self, node: dict) -> Optional[Result]:
         # Signing in changes no machine state; finish() ends a password session.
-        return self.apply_readiness(node) if node.get("kind") == "onepassword-session" else None
+        return self._sign_in_op(setup_account=False) if node.get("kind") == "onepassword-session" else None
 
     def apply_readiness(self, node: dict) -> Optional[Result]:
         # Other checks (for example the WireGuard path) have no safe automatic remediation.
-        return self._sign_in_op() if node.get("kind") == "onepassword-session" else None
+        return self._sign_in_op(setup_account=True) if node.get("kind") == "onepassword-session" else None
 
-    def _sign_in_op(self) -> Optional[Result]:
+    def _sign_in_op(self, setup_account: bool = False) -> Optional[Result]:
         op = shutil.which("op")
         if not op or self.op_mode not in OP_MODES:
             return None
         if self.op_mode == "manual":
             if not self._op_has_account(op):
-                # Adding an account is a lasting change: left to the operator.
-                return Result(MISSING, f"no account is set up for password sign-in; run once by hand: "
-                                       f"{OP_ACCOUNT_ADD_HINT}")
+                if not setup_account:
+                    return Result(MISSING, "no account is set up for SSH password sign-in; "
+                                           f"run: {OP_ACCOUNT_ADD_HINT}")
+                if not getattr(sys.stdin, "isatty", lambda: False)():
+                    return Result(MISSING, "1Password CLI has no account configured. Rerun --apply with an "
+                                           "interactive terminal so `op account add` can prompt for the details.")
+                if not self._add_op_account(op):
+                    return Result(MISSING, OP_ACCOUNT_ADD_FAILED)
             print("Signing in to 1Password with your account password (the desktop app is "
                   "unreachable over SSH). The session is kept in memory for this run only.",
                   file=sys.stderr, flush=True)
@@ -147,3 +154,34 @@ class OnePasswordSession:
             # Desktop-app integration: the app holds the session, nothing to keep.
             return Result(CONVERGED, "signed in")
         return Result(MISSING, "1Password sign-in did not return a session")
+
+    def _add_op_account(self, op: str) -> bool:
+        """Collect account selectors and a hidden Secret Key; let `op` prompt for password."""
+        print("1Password CLI needs an account for this SSH session. Enter the sign-in address "
+              "and email. Enter the Secret Key at the hidden prompt; `op` will prompt for the "
+              "password. MachineConfigs uses the Secret Key only in the child process environment "
+              "and never puts it in argv, logs, or reports.",
+              file=sys.stderr, flush=True)
+        print("Sign-in address (for example, my.1password.com): ", end="", file=sys.stderr, flush=True)
+        address = sys.stdin.readline().strip()
+        print("1Password account email: ", end="", file=sys.stderr, flush=True)
+        email = sys.stdin.readline().strip()
+        if not address or not email:
+            return False
+        try:
+            secret_key = getpass.getpass("1Password Secret Key (input hidden): ", stream=sys.stderr)
+        except (EOFError, KeyboardInterrupt):
+            return False
+        if not secret_key:
+            return False
+        account_env = self.op_env()
+        account_env["OP_SECRET_KEY"] = secret_key
+        try:
+            code = process.interactive(
+                [op, "account", "add", "--address", address, "--email", email],
+                env=account_env,
+            )
+        finally:
+            account_env.pop("OP_SECRET_KEY", None)
+            del secret_key
+        return code == 0 and self._op_has_account(op)

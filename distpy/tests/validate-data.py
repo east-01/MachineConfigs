@@ -10,8 +10,9 @@ sys.path.insert(0, str(ROOT / "distpy"))
 import build  # noqa: E402
 
 configurations, groups = build.load_configuration_catalogs()
+build.sources.load_roots(ROOT)
 assert configurations, "catalog/configs/ must contain configuration catalogs."
-for path in sorted((ROOT / "catalog/configs").glob("*.yaml")):
+for path in sorted((ROOT / "catalog/configs").rglob("*.yaml")):
     entries = build.load_yaml(path)["configurations"]
     assert list(entries) == sorted(entries), f"Configuration IDs must be alphabetized in {path.name}."
 for group, members in groups.items():
@@ -38,17 +39,16 @@ for config_id, definition in configurations.items():
             assert isinstance(effective[dependency].get(platform), dict), (
                 config_id, platform, dependency, "requirement has no matching OS block")
         source = spec.get("source")
-        if isinstance(source, str):
-            payload = (ROOT / "config" / source).resolve()
-            assert payload.is_relative_to((ROOT / "config").resolve()) and payload.is_file(), (
-                config_id, platform, source)
-        else:
-            assert source is None or isinstance(source, dict), (config_id, platform)
+        if isinstance(source, dict) and source["type"] == "repo-file":
+            build.sources.source_files(ROOT, source)
         assert isinstance(spec.get("advisory", False), bool), (config_id, platform)
         if spec["kind"].endswith("-profile-snippet"):
             loader_kind = spec["kind"].removesuffix("-snippet") + "-loader"
             assert sum(effective[dep][platform]["kind"] == loader_kind for dep in requirements) == 1, (
                 config_id, platform, "snippet must require its shell loader")
+        if spec["kind"] == "path-item" and platform != "windows":
+            assert any(effective[dep][platform]["kind"].endswith("-profile-loader") for dep in requirements), (
+                config_id, platform, "path-item requires a shell loader")
         if (platform, spec["kind"]) in build.CONSUMERS and spec["kind"] not in {
             "package", "os-app", "pinned-apps",
         } and not spec["kind"].endswith(("-profile-loader", "-profile-snippet")):

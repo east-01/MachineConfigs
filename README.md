@@ -62,7 +62,7 @@ Review the dry run (the execution order), then `--audit` for a read-only report 
 ## Layout
 
 - `profiles/`: machine identities and desired configuration groups/selections (schema 2).
-- `catalog/configs/`: stable configuration IDs, including `package.*` installs and `os.*` apps.
+- `catalog/configs/`: stable configuration IDs, with package collections in `packages/` and shell profile definitions in `profiles/`.
 - `catalog/groups/`: reusable configuration groups, which can mix packages and settings.
 - `inventory/imports/`: preserved source exports, never direct desired state.
 - `platforms/`: OS-specific execution and provider implementations.
@@ -71,5 +71,6 @@ Review the dry run (the execution order), then `--audit` for a read-only report 
 
 See [architecture](docs/architecture.md), [Windows script review](docs/existing-scripts-review.md), [outstanding decisions](docs/outstanding-decisions.md), and the [2026-12-10 project audit](docs/project-audit-2026-12-10.md).
 See [pinned apps](docs/specs/pinned-apps.md) for the Dock, taskbar and Start menu order.
+See the [feature reference](docs/features/README.md) for available configurations and profile options.
 See the [distribution pipeline specification](docs/specs/distribution-pipeline.md) for bundle contents and delivery behavior.
 See the [package-kind migration](docs/specs/package-kind-migration.md) for the unified catalog, explicit prerequisites and schema changes, and [managed-file updates](docs/specs/managed-file-updates.md) for backups and consented replacement of local edits.

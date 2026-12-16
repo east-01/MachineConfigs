@@ -1,6 +1,6 @@
 #requires -Version 5.1
-# Uninstall OneDrive and block its file sync by policy. Never deletes a file:
-# only an empty leftover OneDrive folder is removed. verify changes nothing.
+# Uninstall OneDrive, move redirected user folders under OneDriveOld, and block
+# file sync by policy. Never deletes user files. verify changes nothing.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][ValidateSet('apply', 'verify')][string]$Mode,
@@ -25,9 +25,67 @@ function Get-RedirectedFolder {
             $root = $root.TrimEnd('\')
             if ($path -eq $root -or $path.StartsWith("$root\", 'OrdinalIgnoreCase')) { $inside = $true }
         }
-        if ($inside) { $path }
+        if ($inside) { [pscustomobject]@{ Name = $property.Name; Path = $path } }
     }
-    $found | Sort-Object -Unique
+    foreach ($group in ($found | Group-Object { $_.Path.ToLowerInvariant() })) {
+        [pscustomobject]@{
+            Path = $group.Group[0].Path
+            Names = @($group.Group | ForEach-Object Name)
+        }
+    }
+}
+
+function Move-RedirectedFolders($Folders) {
+    $oldRoot = Join-Path $env:USERPROFILE 'OneDriveOld'
+    $plans = @(
+        foreach ($folder in $Folders) {
+            [pscustomobject]@{
+                Source = $folder.Path
+                Destination = Join-Path $oldRoot (Split-Path -Leaf $folder.Path)
+                Names = @($folder.Names)
+            }
+        }
+    )
+
+    # Check every destination before moving anything; never merge or overwrite.
+    $destinations = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($plan in $plans) {
+        if (-not $destinations.Add($plan.Destination)) {
+            Stop-Consumer 5 "Multiple redirected folders map to $($plan.Destination). Nothing was moved."
+        }
+        if (Test-Path -LiteralPath $plan.Destination) {
+            Stop-Consumer 5 "Destination already exists: $($plan.Destination). Nothing was moved; resolve this conflict and run apply again."
+        }
+        if (Test-Path -LiteralPath $plan.Source) {
+            $item = Get-Item -LiteralPath $plan.Source -Force
+            if (-not $item.PSIsContainer -or $item.LinkType) {
+                Stop-Consumer 5 "Redirected path is not a regular directory: $($plan.Source). Nothing was moved."
+            }
+        }
+    }
+
+    foreach ($plan in ($plans | Sort-Object { $_.Source.Length } -Descending)) {
+        $moved = $false
+        try {
+            if (Test-Path -LiteralPath $plan.Source) {
+                [IO.Directory]::CreateDirectory($oldRoot) | Out-Null
+                Move-Item -LiteralPath $plan.Source -Destination $plan.Destination -ErrorAction Stop
+                $moved = $true
+            }
+            foreach ($name in $plan.Names) {
+                Set-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders' `
+                    -Name $name -Value $plan.Destination -ErrorAction Stop
+            }
+        }
+        catch {
+            if ($moved) {
+                try { Move-Item -LiteralPath $plan.Destination -Destination $plan.Source -ErrorAction Stop }
+                catch { Stop-Consumer 1 "Could not update redirected folder $($plan.Source), and rollback failed: $($_.Exception.Message)" }
+            }
+            Stop-Consumer 1 "Could not move redirected folder $($plan.Source) to $($plan.Destination): $($_.Exception.Message)"
+        }
+        if ($moved) { Write-Host "Moved redirected folder $($plan.Source) to $($plan.Destination)." }
+    }
 }
 
 function Get-LeftoverFolder {
@@ -61,13 +119,14 @@ function Get-LeftoverNote {
 }
 
 $redirected = @(Get-RedirectedFolder)
-if ($redirected) {
-    Stop-Consumer 5 ("Drift: these folders are stored in OneDrive: $($redirected -join ', '). Nothing was changed. " +
-        'In OneDrive, turn off Settings > Sync and back up > Manage backup, check that your files are back in your user folder, then run apply.')
+if ($redirected -and $Mode -eq 'verify') {
+    Stop-Consumer 4 ("Missing: these user folders need moving under OneDriveOld: $(($redirected | ForEach-Object Path) -join ', ').")
 }
 $pending = @(Get-PendingState)
-if (-not $pending) { Stop-Consumer 0 "Verified: OneDrive is not installed and its file sync is blocked.$(Get-LeftoverNote)" }
+if (-not $pending -and -not $redirected) { Stop-Consumer 0 "Verified: OneDrive is not installed and its file sync is blocked.$(Get-LeftoverNote)" }
 if ($Mode -eq 'verify') { Stop-Consumer 4 "Missing: $($pending -join '; ').$(Get-LeftoverNote)" }
+
+if ($redirected) { Move-RedirectedFolders $redirected }
 
 foreach ($install in @(Get-OneDriveInstall user)) {
     $problem = Uninstall-OneDrive $install

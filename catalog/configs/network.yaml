@@ -1,0 +1,6 @@
+schema_version: 1
+configurations:
+  network.private-connection:
+    windows:
+      kind: private-connection
+      trusted_networks: []

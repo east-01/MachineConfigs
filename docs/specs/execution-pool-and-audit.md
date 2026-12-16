@@ -64,7 +64,7 @@ Edges come from one `requires: [id, …]` in each OS block. Checks are
 directly selectable configurations with their own requirements.
 Profile pin lists derive the sole extra edges; see [Pinned apps](pinned-apps.md).
 
-**Ordering:** dependency-first Kahn ordering, independent nodes by ID alone.
+**Ordering:** dependency-first Kahn ordering. Among available nodes, configurations precede applications, with IDs breaking ties within each phase. An application still runs before a configuration that explicitly depends on it.
 Unknown references, cycles and excluded requirements fail builds.
 **Missing OS block:** selecting any such entry fails the build with sources
 and a `configuration_excludes` hint. **Missing consumer:** an existing OS
@@ -141,7 +141,7 @@ inside individual operations.
 
 ### 1Password over SSH
 
-The `op` CLI's desktop-app integration only reaches the app in the logged-in GUI session, so it never works from an SSH login. The macOS adapter therefore picks a sign-in mode per run:
+The `op` CLI's desktop-app integration only reaches the app in the logged-in GUI session, so it never works from an SSH login. The adapter therefore picks a sign-in mode per run:
 
 - **`app`** (local runs): the probe runs `op whoami`; `--apply` runs `op signin`, which shows the app's prompt.
 
@@ -151,10 +151,11 @@ In both modes `--apply` runs `op signin` the way `eval $(op signin)` does: promp
 In manual mode:
 
 - Every `op` call the runner starts gets `OP_BIOMETRIC_UNLOCK_ENABLED=false` (child processes only, never the operator's shell), so `op` doesn't try the unreachable app.
-- The probe (read-only, audit-safe) runs `op account list --format json`, then `op whoami`. Neither reads vault items. With no account configured it reports MISSING and prints the `op account add …` command to run **once by hand**; the runner never adds an account, because that is a lasting change to `~/.config/op`.
+- The probe (read-only, audit-safe) runs `op account list --format json`, then `op whoami`. Neither reads vault items. With no account configured it reports MISSING; audit remains read-only and gives the `op account add` command as manual guidance.
+- During interactive `--apply`, if no account is configured, the runner prompts for the sign-in address and email, then uses a hidden terminal prompt for the Secret Key. It passes the key only through `OP_SECRET_KEY` in the `op account add` subprocess environment—not argv, logs, reports, or persistent MachineConfigs settings. The CLI prompts directly for the password; account configuration is stored by the 1Password CLI. After account setup, apply continues to `op signin` and then resumes configurations that depend on the session. If setup is canceled or no terminal is available, only dependent configurations remain blocked and the report explains the next step.
 - `--apply` runs `op signin` with stdin and stderr on the terminal (the password prompt) and only stdout captured. Apart from comments it accepts exactly one `export OP_SESSION_<id>="<token>"` line; anything else is MISSING "1Password sign-in did not return a session", and the output is discarded, never echoed.
 - The token lives **in adapter memory only**, never argv, disk, logs or reports. The runner's own `op` checks receive it. A configuration consumer receives it only if its node **directly** depends on `onepassword.session`, never because of its kind or a transitive edge. `OP_KINDS` and `SECRET_BACKED_KINDS` are removed. Secret readers explicitly require the session, which requires `package.onepassword-cli`, which requires `package.onepassword`.
-- At the end of every `--audit`/`--apply` (in a `finally`, so also on Ctrl-C) the CLI calls `Adapter.finish()`. The macOS adapter runs `op signout` with the session and forgets it, so the token is useless after the run instead of living for its ~30-minute idle timeout.
+- At the end of every `--audit`/`--apply` (in a `finally`, so also on Ctrl-C) the CLI calls `Adapter.finish()`. The adapter runs `op signout` with the session and forgets it, so the token is useless after the run instead of living for its ~30-minute idle timeout.
 
 Accepted risks: a password session can reach every vault in the account, not only `MachineConfigs`; same-user processes can read the token from the three consumers' environments while they run; the master password is typed over SSH. A read-only MachineConfigs service account would remove the first risk and is tracked as a separate decision. If the account requires a hardware security key, CLI password sign-in may not work: use Screen Sharing and the app mode instead.
 
@@ -177,7 +178,7 @@ Accepted risks: a password session can reach every vault in the account, not onl
 - The test is the same sign-in `--apply` uses, followed by a new probe. It reads no vault items. A password session is signed out by `finish()`; in app mode the 1Password app keeps its own authorization.
 - Skipping never hides a dependent. A missing `ssh.authorized_keys` is reported as MISSING, and the run is not converged.
 - The prompt is written to stderr, so it adds nothing to `--json` output.
-- `--apply` is unchanged.
+- `--apply` may set up a missing CLI account interactively; audit remains read-only.
 
 ### Managed-file updates and local edits
 

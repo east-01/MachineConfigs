@@ -7,7 +7,7 @@ configurations:
   shell.powershell-loader:
     windows:
       kind: powershell-profile-loader
-      requires: [powershell.execution-policy]
+      requires: [powershell.execution-policy, windows.strip-onedrive]
   shell.zsh-loader:
     macos:
       kind: zsh-profile-loader

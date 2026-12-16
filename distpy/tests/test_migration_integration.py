@@ -5,12 +5,22 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import build
 
 
 class MigrationIntegrationTests(unittest.TestCase):
+    def test_winvm_full_selects_every_windows_configuration(self):
+        profile_path = build.ROOT / "profiles/winvm-full.json"
+        profile = json.loads(profile_path.read_text(encoding="utf-8"))
+        configurations, _ = build.load_configuration_catalogs()
+        windows_ids = {identifier for identifier, entry in configurations.items() if "windows" in entry}
+
+        selected, _, _ = build.resolve_machine_selections_with_sources(profile)
+        self.assertEqual(set(selected), windows_ids)
+
     def test_every_profile_bundles_and_dry_runs_without_an_adapter(self):
         for profile_path in sorted((build.ROOT / "profiles").glob("*.json")):
             with self.subTest(profile=profile_path.stem), tempfile.TemporaryDirectory() as folder:
@@ -19,8 +29,25 @@ class MigrationIntegrationTests(unittest.TestCase):
                 ids, definitions, sources = build.resolve_machine_selections_with_sources(profile)
                 payload = Path(folder) / "bundle"
                 payload.mkdir()
-                build.copy_bundle_sources(
-                    payload, profile["id"], profile_path, platform, ids, definitions, sources)
+                # External roots are build-host-specific; use test-owned payloads,
+                # not the developer's scripts drive, for portable integration.
+                external = Path(folder) / "external"
+                (external / "unisonw").mkdir(parents=True)
+                (external / "unisonw/unisonw.py").write_text("# test fixture\n")
+                secrets = Path(folder) / "machine-secrets" / "sshkeys"
+                secrets.mkdir(parents=True)
+                for key_folder in ("winvm", "desktop"):
+                    pair = secrets / key_folder
+                    pair.mkdir()
+                    (pair / "id_ed25519").write_bytes(b"not-a-real-key-test-fixture")
+                    (pair / "id_ed25519.pub").write_text("ssh-ed25519 test-only fixture\n")
+                roots = {"schema_version": 1, "machines": {
+                    build.socket.gethostname(): {"roots": {
+                        "scripts": str(external),
+                        "machine-secrets": str(Path(folder) / "machine-secrets")}}}}
+                with patch("sources.load_roots", return_value=roots):
+                    build.copy_bundle_sources(
+                        payload, profile["id"], profile_path, platform, ids, definitions, sources)
                 plan = json.loads((payload / "execution-plan.json").read_text(encoding="utf-8"))
                 self.assertEqual(plan["schema_version"], 2)
                 self.assertEqual({node["id"] for node in plan["nodes"]}, set(ids))

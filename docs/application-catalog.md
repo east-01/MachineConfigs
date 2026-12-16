@@ -1,8 +1,9 @@
 # Package catalog
 
 Applications installed by package managers are configurations of kind
-`package`, with stable `package.*` IDs. They live in
-`catalog/configs/packages-*.yaml` alongside other configurations.
+`package`, with stable `package.*` IDs. Package collections live in
+`catalog/configs/packages/`; feature-specific packages can live with their
+related configurations. See the [user-facing package list](features/applications.md).
 Profiles never contain provider-specific package IDs.
 
 Each OS block states `kind: package`, `provider` and `package`; a manual

@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import getpass
 import platform as py_platform
+import re
 import socket
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
 from . import providers as provider_module
-from .model import FAILED, UNSUPPORTED, Result
+from . import process
+from .model import CONVERGED, MISSING, FAILED, UNSUPPORTED, Result
 
 
 class Adapter:
@@ -38,6 +40,22 @@ class Adapter:
             return self.probe_package(node)
         if kind == "os-app":
             return self.probe_os_app(node)
+        if kind == "unison-hub-login":
+            hub = (node.get("args") or [""])[0]
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", hub):
+                return Result(MISSING, "invalid SSH hub alias; fix the catalog/profile")
+            code, stdout, stderr = process.capture(
+                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+                 "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
+                 hub, "unison", "-version"], timeout=20)
+            version = re.search(r"(\d+)\.(\d+)\.(\d+)", stdout + stderr)
+            if code != 0:
+                return Result(MISSING, f"{hub}: {process.last_line(stderr, stdout) or 'SSH failed'}; fix existing SSH login / hub Unison manually")
+            if not version:
+                return Result(MISSING, f"{hub}: could not parse Unison version; ensure unison is on the SSH PATH")
+            if tuple(map(int, version.groups())) < (2, 52, 0):
+                return Result(MISSING, f"{hub}: Unison {version.group(0)} is older than 2.52.0; update manually")
+            return Result(CONVERGED, f"{hub}: unattended SSH and Unison {version.group(0)} ready")
         if kind in {"onepassword-session", "wireguard-path", "filevault-unattended-boot", "execution-policy"}:
             return self.probe_readiness(node)
         return self.probe_configuration(node)
@@ -69,6 +87,8 @@ class Adapter:
         if kind == "package":
             return self.apply_package(node)
         if kind == "os-app":
+            return None
+        if kind == "unison-hub-login":
             return None
         if kind in {"onepassword-session", "wireguard-path", "filevault-unattended-boot", "execution-policy"}:
             return self.apply_readiness(node)
@@ -108,3 +128,17 @@ class Adapter:
     # -- helpers -------------------------------------------------------------
     def bundle_path(self, relative: str) -> str:
         return str(self.root / relative)
+
+    def script_argv(self, mode: str, node: dict) -> List[str]:
+        """Unix managed script/PATH consumers share the existing shell loaders."""
+        consumer = self.root / "platforms/shared/consumers"
+        if node["kind"] == "bin-script":
+            source, command, entry = node["args"]
+            return ["/bin/bash", str(consumer / "bin-script.sh"), mode,
+                    self.bundle_path(source), command, entry, self.platform]
+        args = []
+        for member in node["path_members"]:
+            # Use the generated filename rather than depending on loader IDs.
+            shell = member["source"].rsplit(".", 1)[-1]
+            args.extend([shell, self.bundle_path(member["source"])])
+        return ["/bin/bash", str(consumer / "path-item.sh"), mode, node["name"], *args]

@@ -53,13 +53,20 @@ $absent = @($pins | Where-Object {
         else { $_.Value -notin $known } } | ForEach-Object App | Select-Object -Unique)
 if ($absent) { Stop-Consumer 4 "Unresolved: not found in this user's Start apps: $($absent -join ', '). Install them, or correct catalog/launch-targets.yaml." }
 
-# Keep a copy of the current pins before anything changes.
-$backup = Join-Path $env:LOCALAPPDATA ('MachineConfigs\pins\' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
-[IO.Directory]::CreateDirectory($backup) | Out-Null
-Export-StartLayout -Path (Join-Path $backup 'start.json')
+# Keep a copy of the current taskbar pin files if they are available. Start
+# layout export is intentionally not required; it fails in noninteractive SSH
+# sessions and is not needed to apply the managed policy.
+$backup = $null
 $userPins = Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar'
-if (Test-Path -LiteralPath $userPins) { Copy-Item -LiteralPath $userPins -Destination (Join-Path $backup 'taskbar') -Recurse }
+if (Test-Path -LiteralPath $userPins) {
+    $backup = Join-Path $env:LOCALAPPDATA ('MachineConfigs\pins\' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    [IO.Directory]::CreateDirectory($backup) | Out-Null
+    Copy-Item -LiteralPath $userPins -Destination (Join-Path $backup 'taskbar') -Recurse
+}
 
 $result = Invoke-Elevated 'pinned-apps' @{ Sid = $sid; Pins = $raw } 'Setting the taskbar and Start layout.'
 if ($result.Code -ne 0) { Stop-WithResult $result }
-Stop-Consumer 0 "Set the layout for: $($surfaces -join ', '). Sign out and back in to see it. The previous pins are saved in $backup."
+if ($backup) {
+    Stop-Consumer 0 "Set the layout for: $($surfaces -join ', '). Sign out and back in to see it. Previous taskbar pin files are saved in $backup; the Start layout was not backed up."
+}
+Stop-Consumer 0 "Set the layout for: $($surfaces -join ', '). Sign out and back in to see it. The Start layout was not backed up."

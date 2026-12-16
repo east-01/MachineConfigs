@@ -8,8 +8,8 @@ from deployment on an actual target.
 
 ## One catalog, namespace and dependency graph
 
-- Every `catalog/configs/*.yaml` contributes a `configurations:` mapping.
-  Package catalogs are named `packages-*.yaml`; there is no `catalog/apps/`.
+- Every `.yaml` file under `catalog/configs/` contributes a `configurations:`
+  mapping. See [Catalog layout](catalog-format.md#layout-and-identity).
 - Every catalog ID contains a dot, is globally unique, and is alphabetized
   within its file. Packages use `package.` and OS-provided apps use `os.`.
   Builder-generated names contain no dot, avoiding collisions.
@@ -116,8 +116,10 @@ Secret readers require `onepassword.session`, which requires
 whose **direct** `depends_on` includes `onepassword.session` receives the
 run-scoped token; transitive dependency or kind is not permission. Tokens
 stay out of argv, payloads, logs and reports and are released at run end.
-`SECRET_BACKED_KINDS` and `OP_KINDS` are removed. A string `source` is a file
-to bundle; a mapping or absent source means nothing to copy.
+`SECRET_BACKED_KINDS` and `OP_KINDS` are removed. The subsequent
+[explicit-source directive](unison.md) supersedes this migration's original
+string-source rule: all sources are typed mappings; only `repo-file` and
+`external-file` copy files, and `onepassword-*` remains reference-only.
 
 There are no implied requirements. The validator enforces:
 

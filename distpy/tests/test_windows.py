@@ -253,6 +253,29 @@ class AdapterTests(unittest.TestCase):
         self.assertTrue(argv[argv.index("-File") + 1].endswith("strip-onedrive.ps1"))
         self.assertEqual(argv[-4:], ["-Mode", "verify", "-ConfigId", "windows.strip-onedrive"])
 
+    def test_settings_sync_is_dispatched(self):
+        node = next(n for n in winvm_plan()["nodes"] if n.get("kind") == "disable-settings-sync")
+        argv = self.adapter._argv("verify", node)
+        self.assertTrue(argv[argv.index("-File") + 1].endswith("disable-settings-sync.ps1"))
+        self.assertEqual(argv[-4:], ["-Mode", "verify", "-ConfigId", "windows.disable-settings-sync"])
+
+    def test_ssh_identity_generate_dispatch_preserves_profile_comment(self):
+        node = next(n for n in profile_plan("winvm-lean")["nodes"] if n["id"] == "ssh.identity")
+        argv = self.adapter._argv("apply", node)
+        self.assertIsNotNone(argv)
+        self.assertTrue(argv[argv.index("-File") + 1].endswith("ssh-identity.ps1"))
+        self.assertEqual(argv[argv.index("-IdentityMode") + 1], "generate")
+        self.assertEqual(argv[argv.index("-Identity") + 1], "id_ed25519")
+        self.assertEqual(argv[argv.index("-Comment") + 1], "mulle@winvm")
+
+    def test_onedrive_and_execution_policy_precede_powershell_loader(self):
+        nodes = winvm_plan()["nodes"]
+        positions = {node["id"]: index for index, node in enumerate(nodes)}
+        self.assertLess(positions["windows.strip-onedrive"], positions["shell.powershell-loader"])
+        self.assertLess(positions["windows.powershell-execution-policy"],
+                        positions["powershell.execution-policy"])
+        self.assertLess(positions["powershell.execution-policy"], positions["shell.powershell-loader"])
+
     def test_every_configuration_maps_to_parameters_its_script_declares(self):
         for node in winvm_plan()["nodes"] + profile_plan("mini")["nodes"] + profile_plan("desktop")["nodes"]:
             if node["kind"] not in self.module.CONSUMERS and node["kind"] not in {

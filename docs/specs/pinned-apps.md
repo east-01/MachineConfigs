@@ -105,7 +105,7 @@ paths are checked rather than assumed from package presence.
 - **apply**:
   1. Refuses if an app is absent from `Get-StartApps` or its shortcut doesn't exist.
   2. For Start pins, refuses on builds older than Windows 11 24H2 with KB5062660 (26100.4770).
-  3. Saves the current Start layout and taskbar shortcuts to `%LOCALAPPDATA%\MachineConfigs\pins`.
+  3. Saves the current Start layout and taskbar shortcuts to `%LOCALAPPDATA%\MachineConfigs\pins`. If Windows cannot export the current Start layout in the current session, apply reports that explicitly and makes no pin-policy changes; run it from the user's interactive desktop.
   4. Writes the files and policies in one elevated step. It addresses the user's registry by SID, because UAC may be answered by another administrator.
 - Windows applies the layout at sign-in: **sign out and back in** to see it.
 - A layout policy set by someone else is DRIFT and is not replaced.

@@ -8,7 +8,7 @@
 .\Build-Distribution.ps1 -Profile mack
 ```
 
-The Python CLI accepts `--profile`, `--version` or `--bump major|minor|patch`, `--delivery finish|usb|scp`, `--usb-drive`, `--ssh-target`, `--output-root`, `--overwrite`, and `--non-interactive`. If `--profile` is omitted, it prompts from the profiles found in `profiles/*.json`. Omitted version/delivery options are also interactive. The selected profile supplies the target OS and architecture. The build packages existing scripts and data; it does not generate scripts from profile values, execute the bundle, or configure the local build machine.
+The Python CLI accepts `--profile`, `--version` or `--bump major|minor|patch`, `--delivery finish|usb|scp`, `--usb-drive`, `--ssh-target`, `--output-root`, `--overwrite`, and `--non-interactive`. If `--profile` is omitted, it prompts from the profiles found in `profiles/*.json`. Omitted version/delivery options are also interactive. The selected profile supplies the target OS and architecture. The build packages scripts/data and generates quoted PATH snippets; it never executes the bundle or configures the local build machine.
 
 The repository-root `VERSION` file is the authoritative `major.minor.patch` version. Before building, the script offers the current version, patch bump (`p`), minor bump (`n`), major bump (`m`), or a custom version (`v`). A bump is written back only after archive creation succeeds. Existing versioned outputs require explicit confirmation before replacement; the old artifacts are restored if the build fails.
 
@@ -58,13 +58,27 @@ On macOS and Linux, SCP delivery verifies the archive before extraction and requ
 
 **Signing in.** SSH may ask for a password, a key passphrase or a new host key, because a fresh target has no authorized key yet. Delivery uses two connections (upload, then install), so a password is asked for twice. With `-NonInteractive` every prompt is refused (`BatchMode=yes`) and a key is required. Until 2026-12-10 prompts were always refused, so a target with password login only failed with "Permission denied". The builder never sees or stores the password.
 
+## External payloads
+
+`repo-file` copies from `config/`; `external-file` copies to
+`external/<root>/<path>`. Committed `distpy/source-roots.json` resolves named
+roots by case-insensitive build hostname, with no override. Missing mappings/
+folders fail only for selected external sources. Validation checks shape,
+not local availability. Secret references are never copied.
+
+Review lists external paths/hashes before consent. Manifest fields
+`build_machine` and `external_sources` record root names, Git revision/state
+or `not-a-git-checkout`, and bundled-file SHA-256, never absolute source paths.
+Generated Unix PATH snippets live under `generated/path/`. No generated
+snippet is executed during builds. See [design and test record](unison.md).
+
 ## Line endings
 
 `.gitattributes` makes Git check out every text file with LF, whatever `core.autocrlf` is set to on the build workstation. The builder ships files as they are in the working folder, and a shell script with CRLF doesn't run on macOS or Linux. It also keeps the vendored WireGuard files byte-identical to their origin after a checkout. PowerShell 5.1 reads LF scripts without trouble.
 
 ## Current limitations
 
-- Profiles can target macOS, Windows, or Linux when the corresponding runner exists. All three platforms share one runner core. macOS and Windows install applications and have consumers for every configuration they select (see [Windows target](windows-target.md)). Linux supports Bash snippets only and its apt provider is probe-only, so other nodes report UNSUPPORTED. Profiles exist for `mack` (macOS) and `winvm` (Windows). SCP delivery to a real Windows or Linux host has not been run yet.
+- Profiles can target macOS, Windows, or Linux when the corresponding runner exists. All three platforms share one runner core. macOS and Windows install applications and have consumers for every configuration they select (see [Windows target](windows-target.md)). Linux supports Bash snippets/loaders, PATH items, script commands and Unison readiness; its apt provider remains probe-only. Other unimplemented kinds report UNSUPPORTED. Profiles include `mack` (macOS), `winvm` (Windows) and the opt-in `desktop-unison` test profile. SCP delivery to a real Windows or Linux host has not been run yet.
 - There is no 1Password installer flag. Secret readers explicitly require
   `onepassword.session` → `package.onepassword-cli` → `package.onepassword`.
 - The build uses Python 3 plus the pinned local dependencies in `distpy/requirements-build.txt`; archive and checksum creation use Python's standard library.

@@ -4,7 +4,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('authorized-keys', 'choco-install', 'pinned-apps', 'power-settings', 'remote-login', 'remote-shutdown', 'strip-onedrive', 'wireguard-tunnel', 'wsl')]
+    [ValidateSet('authorized-keys', 'choco-install', 'disable-settings-sync', 'pinned-apps', 'power-settings', 'private-connection', 'remote-login', 'remote-shutdown', 'ssh-agent-service', 'strip-onedrive', 'wireguard-tunnel', 'wsl')]
     [string]$Operation,
     [Parameter(Mandatory = $true)][string]$WorkDirectory
 )

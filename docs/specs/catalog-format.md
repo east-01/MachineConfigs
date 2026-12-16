@@ -8,8 +8,11 @@ JSON execution plan, never parses YAML with shell text tools.
 
 ## Layout and identity
 
-- Every `catalog/configs/*.yaml` has a top-level `configurations:` mapping.
-  Package files use `packages-*.yaml`. No separate application catalog.
+- The builder discovers `.yaml` files recursively under `catalog/configs/`.
+  Each has a top-level `configurations:` mapping. Package collections live
+  in `packages/`; shell loaders and snippets live in `profiles/`. Small
+  feature catalogs may stay at the root and group related entries of
+  different kinds.
 - IDs contain a dot, are globally unique and alphabetized within every file.
   Packages use `package.*`; OS-provided launchable apps use `os.*`.
 - `catalog/groups/*.yaml` maps group names to explicit ID lists. Groups may
@@ -71,6 +74,22 @@ entire common verify mapping. Profile overrides remain allowlisted by kind.
 
 ## Validation
 
+### Sources and script kinds
+
+Per-OS `source` is always a typed mapping: `repo-file` (`path`),
+`external-file` (`root`, `path`), `onepassword-field` (`vault`, `item`,
+`field`, optional `section`) or `onepassword-attachment` (`vault`, `item`,
+`attachment`, optional `section`). Existing per-kind credential fields remain
+supported. File paths are relative and traversal/link-free. Only the first
+two types carry bundled files; string/unknown sources are errors.
+
+* `path-item`: required `directory`; Unix requires a shell loader.
+* `bin-script`: safe `command`, `interpreter: python`, file source,
+  directory-only relative `entry`; requires `path.machineconfigs-bin`.
+* `unison-hub-login`: safe SSH `hub`, profile-overridable; read-only readiness.
+
+Full rules, external root mapping and test record: [Unison/scripts](unison.md).
+
 Run `distpy/tests/validate-data.py` and the builder tests. They enforce the
 catalog contract, profile schema 2 and buildable profile closures.
 Tests and OS-specific limitations are recorded in the migration specification.
@@ -81,3 +100,13 @@ Tests and OS-specific limitations are recorded in the migration specification.
 `validate-data.py`, builder tests and all-profile bundle/JSON dry-run
 integration tests passed. See the [integration record](package-kind-migration.md#test-record)
 for commands and totals. No provider availability research was rerun.
+
+Catalog directory reorganization, Windows 11 build 26300, Python 3.12.6:
+
+* `python distpy/tests/validate-data.py`: all profiles and 90 configurations passed.
+* `python -m unittest discover -s distpy/tests -p test_build.py`: 49 passed,
+  including nested catalog discovery and cross-directory duplicate detection.
+* `python -m unittest discover -s distpy/tests -p test_migration_integration.py`:
+  2 passed, including bundle creation and dry-run for every profile.
+* The [feature reference](../features/README.md) was checked against the
+  catalog IDs, groups, profile override keys, and package platform mappings.

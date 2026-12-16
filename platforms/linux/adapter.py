@@ -30,6 +30,8 @@ class LinuxAdapter(Adapter):
 
     def _argv(self, mode: str, node: dict) -> Optional[List[str]]:
         kind = node.get("kind")
+        if kind in {"path-item", "bin-script"}:
+            return self.script_argv(mode, node)
         if kind not in {"bash-profile-snippet", "bash-profile-loader"}:
             return None
         if kind == "bash-profile-snippet":

@@ -88,6 +88,10 @@ function Get-ItemProperty {
 function Start-Sleep { }
 function New-Item { }
 function New-ItemProperty { [IO.File]::WriteAllText((State 'policy'), '1') }
+function Set-ItemProperty {
+    param([string]$LiteralPath, [string]$Name, [string]$Value)
+    if ($Name -eq 'Personal') { [IO.File]::WriteAllText((State 'shell'), $Value) }
+}
 function Start-Process {
     param([string]$FilePath, $ArgumentList, $Verb, [switch]$NoNewWindow, [switch]$Wait, [switch]$PassThru)
     [IO.File]::AppendAllText((State 'ran'), "$FilePath|$ArgumentList`n")
@@ -240,6 +244,51 @@ Get-ChildItem '{ROOT / 'platforms' / 'windows'}' -Recurse -Filter *.ps1 | ForEac
     foreach ($e in $errors) {{ $bad++; Write-Output "$($_.Name): $($e.Message)" }}
 }}
 exit $bad""")
+        self.assertEqual(code, 0, output)
+
+    def test_ssh_identity_install_is_idempotent_and_refuses_overwrite(self):
+        source = self.base / "staged"
+        source.mkdir(parents=True)
+        private_source = source / "id_ed25519"
+        public_source = source / "id_ed25519.pub"
+        private_source.write_bytes(b"private fixture")
+        public_source.write_text("ssh-ed25519 public fixture\n", encoding="utf-8")
+        self.env["USERPROFILE"] = str(self.base / "UserProfile")
+        args = f"-ConfigId ssh.identity -IdentityMode existing -Source '{source}' -Identity id_ed25519 -Comment mulle@winvm"
+        code, output = self.consumer("ssh-identity.ps1", args + " -Mode apply")
+        self.assertEqual(code, 0, output)
+        code, output = self.consumer("ssh-identity.ps1", args + " -Mode verify")
+        self.assertEqual(code, 0, output)
+        self.assertNotIn("private fixture", output)
+        (self.base / "UserProfile" / ".ssh" / "id_ed25519").write_bytes(b"user-owned key")
+        code, output = self.consumer("ssh-identity.ps1", args + " -Mode apply")
+        self.assertEqual(code, 5, output)
+        self.assertEqual((self.base / "UserProfile" / ".ssh" / "id_ed25519").read_bytes(), b"user-owned key")
+
+    def test_execution_policy_verification_checks_user_and_effective_scopes(self):
+        code, output = self.consumer("set-execution-policy.ps1", "-ConfigId windows.powershell-execution-policy -Mode verify", r"""
+function Get-ExecutionPolicy {
+    param([string]$Scope)
+    if ($Scope -eq 'CurrentUser') { return 'RemoteSigned' }
+    return 'RemoteSigned'
+}
+""")
+        self.assertEqual(code, 0, output)
+
+    def test_execution_policy_apply_sets_current_user_without_machine_scope(self):
+        code, output = self.consumer("set-execution-policy.ps1", "-ConfigId windows.powershell-execution-policy -Mode apply", r"""
+$script:policy = 'Restricted'
+function Get-ExecutionPolicy {
+    param([string]$Scope)
+    if ($Scope -eq 'CurrentUser') { return $script:policy }
+    return $script:policy
+}
+function Set-ExecutionPolicy {
+    param($Scope, $ExecutionPolicy, [switch]$Force, $ErrorAction)
+    if ($Scope -ne 'CurrentUser') { throw "unexpected scope $Scope" }
+    $script:policy = $ExecutionPolicy
+}
+""")
         self.assertEqual(code, 0, output)
 
     # -- PowerShell profile snippets -------------------------------------------
@@ -430,6 +479,20 @@ $pins = @(ConvertFrom-PinList @({listing}))
         self.assertEqual(code, 5, output)
         self.assertIn("C:\\corp.xml", output)
 
+    def test_pins_apply_does_not_require_exporting_the_start_layout(self):
+        payload = base64.b64encode(json.dumps(["taskbar:a=aumid@A"]).encode()).decode()
+        arguments = f"-ConfigId p -PinsBase64 {payload} -Mode apply"
+        fakes = r"""
+function Get-ItemProperty { return $null }
+function Get-StartApps { [pscustomobject]@{ AppID = 'A' } }
+function Export-StartLayout { throw 'must not be called' }
+function Invoke-Elevated { @{ Code = 0; Message = 'applied' } }
+"""
+        code, output = self.consumer("pinned-apps.ps1", arguments, fakes)
+        self.assertEqual(code, 0, output)
+        self.assertIn('Start layout was not backed up', output)
+        self.assertNotIn('must not be called', output)
+
     # -- OneDrive --------------------------------------------------------------
     def onedrive(self, mode):
         return self.consumer("strip-onedrive.ps1", f"-ConfigId o -Mode {mode}", ONEDRIVE)
@@ -475,17 +538,39 @@ $pins = @(ConvertFrom-PinList @({listing}))
         self.assertEqual((business / "report.txt").read_text(), "keep")
         self.assertTrue((self.base / "UserProfile" / "OneDrive" / "sub").is_dir())
 
-    def test_onedrive_refuses_while_user_folders_are_inside_it(self):
+    def test_onedrive_moves_redirected_user_folders_under_onedriveold(self):
         self.onedrive_state("user", r"C:\x\OneDriveSetup.exe /uninstall")
-        for inside in (r"%USERPROFILE%\OneDrive\Documents", r"%USERPROFILE%\OneDrive - Work\Documents"):
-            self.onedrive_state("shell", inside)
-            for mode in ("verify", "apply"):
-                code, output = self.onedrive(mode)
-                self.assertEqual(code, 5, output)
-                self.assertIn("Documents", output)
+        source = self.base / "UserProfile" / "OneDrive" / "Documents"
+        source.mkdir(parents=True)
+        (source / "important.txt").write_text("keep")
+        self.onedrive_state("shell", r"%USERPROFILE%\OneDrive\Documents")
+        code, output = self.onedrive("verify")
+        self.assertEqual(code, 4, output)
+        self.assertIn("Documents", output)
         self.assertFalse((self.base / "ProgramData" / "ran").exists())
-        self.onedrive_state("shell", r"%USERPROFILE%\OneDriveStuff")
-        self.assertEqual(self.onedrive("verify")[0], 4)
+        code, output = self.onedrive("apply")
+        self.assertEqual(code, 0, output)
+        destination = self.base / "UserProfile" / "OneDriveOld" / "Documents"
+        self.assertEqual((destination / "important.txt").read_text(), "keep")
+        self.assertEqual((self.base / "ProgramData" / "shell").read_text(), str(destination))
+        self.assertFalse(source.exists())
+
+    def test_onedrive_destination_conflict_stops_before_any_move_or_uninstall(self):
+        self.onedrive_state("user", r"C:\x\OneDriveSetup.exe /uninstall")
+        source = self.base / "UserProfile" / "OneDrive" / "Documents"
+        source.mkdir(parents=True)
+        (source / "important.txt").write_text("source")
+        destination = self.base / "UserProfile" / "OneDriveOld" / "Documents"
+        destination.mkdir(parents=True)
+        (destination / "existing.txt").write_text("destination")
+        self.onedrive_state("shell", r"%USERPROFILE%\OneDrive\Documents")
+        code, output = self.onedrive("apply")
+        self.assertEqual(code, 5, output)
+        self.assertIn("Destination already exists", output)
+        self.assertTrue((source / "important.txt").exists())
+        self.assertTrue((destination / "existing.txt").exists())
+        self.assertTrue((self.base / "ProgramData" / "user").exists())
+        self.assertFalse((self.base / "ProgramData" / "ran").exists())
 
     def test_onedrive_uninstall_failures_are_reported(self):
         self.onedrive_state("user", r"C:\x\other.exe /uninstall")

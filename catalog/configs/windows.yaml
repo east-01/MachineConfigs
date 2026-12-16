@@ -1,5 +1,9 @@
 schema_version: 1
 configurations:
+  # Disable Windows settings synchronization by machine policy.
+  windows.disable-settings-sync:
+    windows:
+      kind: disable-settings-sync
   # Uninstall OneDrive and block its file sync by policy. The one configuration
   # that removes software: selecting it is the authorization. Files are never
   # deleted. See docs/specs/windows-target.md, "OneDrive removal".

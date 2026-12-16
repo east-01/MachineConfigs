@@ -19,7 +19,11 @@ their catalog shell loader. Selecting a loader alone writes an empty loader;
 deselected snippet files are retained but not sourced.
 
 On Windows, `identity.hostname` must match the computer name; baseline
-installations include `windows-base` (which removes OneDrive).
+installations include `windows-base` (which removes OneDrive, disables Windows
+settings synchronization, and configures PowerShell execution policy).
+`winvm-lean` keeps the full VM profile's configurations while limiting direct
+package groups to core, development, and Windows essentials; packages required
+by retained configurations (such as Unison and WireGuard) remain selected.
 A test profile uses `test_profile_for` (one ID or a list), selects only those
 IDs plus their requirements, and skips baseline groups. `mini` tests remote
 shutdown and terminal-tab identity; `desktop` tests terminal-tab identity.

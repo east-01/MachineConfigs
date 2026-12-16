@@ -1,5 +1,9 @@
 # Windows package-manager mappings
 
+Unison added/rechecked 2026-12-13: `winget show --id bcpierce00.unison --exact
+--source winget` reports 2.54.0, portable zip, publisher Benjamin Pierce.
+No installation performed; see [Unison design/test record](unison.md).
+
 **Research date:** 2026-12-09. Windows package targets were checked against live WinGet source metadata using `winget show --id <ID> --exact --source winget`; Microsoft Store source targets were checked with `winget search --query "NVIDIA Control Panel" --source msstore`. Chocolatey entries were checked against the package pages and their approval/version records.
 
 Use the package identifier exactly as listed. Catalog entries now use
@@ -68,6 +72,7 @@ research date or evidence below.
 | `strawberry-perl` | `winget` | `StrawberryPerl.StrawberryPerl` |
 | `streamlabs` | `winget` | `Streamlabs.Streamlabs` |
 | `ubisoft-connect` | `winget` | `Ubisoft.Connect` |
+| `unison` | `winget` | `bcpierce00.unison` |
 | `unity-hub` | `winget` | `Unity.UnityHub` |
 | `uv` | `winget` | `astral-sh.uv` |
 | `visual-studio-build-tools` | `winget` | `Microsoft.VisualStudio.2022.BuildTools` |

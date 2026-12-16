@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "machines": {
+    "Ethan-Desktop": {
+      "roots": {
+        "scripts": "Z:\\Prog\\Scripts",
+        "machine-secrets": "Z:\\Documents\\MachineSecrets"
+      }
+    }
+  }
+}

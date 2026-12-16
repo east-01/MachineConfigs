@@ -14,6 +14,7 @@
 - Imported inventory is evidence, not desired state. Every imported item must receive an explicit reconciliation disposition.
 - Add appropriate tests and document which tests were actually run and on which OS.
 - Record design decisions and project specifications in `docs/specs/` so they remain part of the repository.
+- Keep `docs/features/` up to date whenever user-facing configurations, groups, platform support, or options change. Group related features logically. Document what each feature does, how to select it, and its available options concisely. Link to `docs/specs/` for design details.
 
 ## Maintining project specifications
 

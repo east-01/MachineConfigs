@@ -2,7 +2,8 @@
 
 **Decision:** 2026-12-13, part of the [package-kind migration](package-kind-migration.md).
 
-Applies to managed shell snippet files and SSH configuration fragments.
+Applies to managed shell snippets (including generated Unix `path-item`
+snippets), SSH configuration fragments and `bin-script` payload files/shims.
 On apply/replace, record SHA-256 of installed bytes beside the file.
 Verification and dry-run are read-only, including when no record exists.
 
@@ -64,3 +65,9 @@ protection. Fake Darwin dispatch is not native macOS validation.
 Runner tests cover consent, no-terminal/non-interactive paths, re-probing
 and clean JSON with real harmless noisy subprocesses.
 See the [complete integration record](package-kind-migration.md#test-record).
+
+`bin-script` preflights expected files before updates. Unix shims are 0700;
+payload/hash files use existing private-file protections. Deselection keeps
+files; loaders stop sourcing deselected path items. Windows registry PATH
+entries are not managed files and are never removed automatically.
+See [script design and test record](unison.md).

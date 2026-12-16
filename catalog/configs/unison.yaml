@@ -1,0 +1,66 @@
+configurations:
+  package.unison:
+    windows:
+      kind: package
+      provider: winget
+      package: bcpierce00.unison
+      verify:
+        command: unison -version
+        evidence: https://github.com/bcpierce00/unison/releases/tag/v2.54.0
+    macos:
+      kind: package
+      provider: homebrew-formula
+      package: unison
+      verify:
+        command: unison -version
+        evidence: https://formulae.brew.sh/formula/unison
+    linux:
+      kind: package
+      provider: apt
+      package: unison
+      verify:
+        command: unison -version
+        evidence: https://packages.ubuntu.com/resolute/unison
+  path.machineconfigs-bin:
+    windows:
+      kind: path-item
+      directory: '%LOCALAPPDATA%\MachineConfigs\bin'
+    macos:
+      kind: path-item
+      directory: ~/.config/machineconfigs/bin
+      requires: [shell.zsh-loader, shell.bash-loader]
+    linux:
+      kind: path-item
+      directory: ~/.config/machineconfigs/bin
+      requires: [shell.bash-loader]
+  unison.unattended:
+    common:
+      hub: storage
+    windows:
+      kind: unison-hub-login
+      requires: [package.unison, ssh.config, ssh.agent]
+    macos:
+      kind: unison-hub-login
+      requires: [package.unison, ssh.config]
+    linux:
+      kind: unison-hub-login
+      requires: [package.unison]
+  unison.wrapper:
+    windows:
+      kind: bin-script
+      command: unisonw
+      interpreter: python
+      source: {type: external-file, root: scripts, path: unisonw/unisonw.py}
+      requires: [package.unison, unison.unattended, path.machineconfigs-bin]
+    macos:
+      kind: bin-script
+      command: unisonw
+      interpreter: python
+      source: {type: external-file, root: scripts, path: unisonw/unisonw.py}
+      requires: [package.unison, unison.unattended, path.machineconfigs-bin]
+    linux:
+      kind: bin-script
+      command: unisonw
+      interpreter: python
+      source: {type: external-file, root: scripts, path: unisonw/unisonw.py}
+      requires: [package.unison, unison.unattended, path.machineconfigs-bin]

@@ -4,7 +4,7 @@
 
 `catalog/configs/` contains YAML catalogs, each with a `configurations` mapping. Dotted IDs are globally unique and alphabetized within each file. Packages are `package.*` configurations, not a separate catalog. `catalog/groups/*.yaml` maps unique group names to explicit ID lists, which can mix kinds. Profiles select `configuration_groups`, individual `configuration_includes`, and optional `configuration_excludes`; exclusions win. See [Package-kind migration](package-kind-migration.md).
 
-Payload files live under `config/` and are not applied merely because they exist. The builder copies only selected file sources and emits the profile-resolved JSON plan for the shared runner. macOS and Windows support their profiles' selected kinds and package installation. Linux supports Bash snippets/loaders, Homebrew formulae and read-only APT probes.
+Repo payload files live under `config/` and are not applied merely because they exist. The builder copies only selected file sources and emits the profile-resolved JSON plan for the shared runner. macOS and Windows support their profiles' selected kinds and package installation. Linux supports Bash snippets/loaders, PATH items, script commands, Unison readiness, Homebrew formulae and read-only APT probes.
 
 ## Example configuration entry
 
@@ -12,7 +12,7 @@ Payload files live under `config/` and are not applied merely because they exist
 configurations:
   powershell.base64-tools:
     windows:
-      source: windows/powershell/profile/base64-tools.ps1
+      source: {type: repo-file, path: windows/powershell/profile/base64-tools.ps1}
       kind: powershell-profile-snippet
       order: 50
       requires: [shell.powershell-loader]
@@ -26,7 +26,7 @@ Each handler preserves existing profile content and loads only selected snippets
 
 ## 1Password-backed configuration
 
-Configuration `kind` selects an end-to-end consumer, dispatched by the validated target OS. Each OS block uses one `requires: [id, …]` list. Unknown/excluded prerequisites and cycles fail the build. Entries reading a `onepassword-*` source explicitly require `onepassword.session`, which requires `package.onepassword-cli`, which requires `package.onepassword`; the validator enforces the source-to-session edge. Only nodes directly requiring the session receive its run-scoped token, never kinds or transitive dependents merely by association. A string `source` is bundled as a file; a mapping or absent `source` copies nothing. `ssh-authorized-keys` installs public authorized keys, not known-host fingerprints; `ssh-config` installs a selected platform-specific alias fragment.
+Configuration `kind` selects an end-to-end consumer, dispatched by the validated target OS. Each OS block uses one `requires: [id, …]` list. Unknown/excluded prerequisites and cycles fail the build. Entries reading a `onepassword-*` source explicitly require `onepassword.session`, which requires `package.onepassword-cli`, which requires `package.onepassword`; the validator enforces the source-to-session edge. Only nodes directly requiring the session receive its run-scoped token, never kinds or transitive dependents merely by association. Only `repo-file` and `external-file` source mappings copy payloads; `onepassword-*` mappings are references. String/unknown sources are errors. `ssh-authorized-keys` installs public authorized keys, not known-host fingerprints; `ssh-config` installs a selected platform-specific alias fragment.
 
 Mack explicitly selects `ssh.authorized_keys`, referencing
 `MachineConfigs/ssh_authorized_keys/content`. Create that vault item before
@@ -61,7 +61,7 @@ its macOS FileVault prerequisite is advisory. It never changes the firewall.
 See [Execution pool](execution-pool-and-audit.md). Linux SMB and APT
 installation remain unsupported.
 
-`windows.strip-onedrive` (kind `strip-onedrive`, Windows only) has no payload file or settings. See [Windows target](windows-target.md#onedrive-removal). `windows.wsl` (kind `wsl`) has none either, and joins the selection through the applications that need it.
+`windows.strip-onedrive` (kind `strip-onedrive`), `windows.disable-settings-sync` (kind `disable-settings-sync`), and `windows.powershell-execution-policy` (kind `set-execution-policy`) have no payload file or settings. See [Windows target](windows-target.md#onedrive-removal), its settings synchronization section, and its execution policy section. `windows.wsl` (kind `wsl`) has none either, and joins the selection through the applications that need it.
 
 `desktop.pinned-apps` (kind `pinned-apps`) has no payload file. Its order comes from the profile and IDs resolve through package/`os-app` catalog blocks' `launch:` fields. See [Pinned apps](pinned-apps.md).
 
@@ -73,6 +73,13 @@ installation remain unsupported.
 The full group is explicit: newly added snippets are not automatically enabled until intentionally added to the group. Base64 is encoding, not encryption. The `bpexec` snippet retains the source profile's per-process `ExecutionPolicy Bypass` behavior and requires administrator review before selection.
 
 ## Source migration notes
+
+Explicit file sources stay relative to `config/` (`repo-file`) or a named
+build-host root (`external-file`). Files/directories are supported, links and
+traversal refused, caches skipped. External roots come only from committed
+`distpy/source-roots.json`. `path-item` generates managed Unix snippets;
+`bin-script` installs a managed script and command shim. See
+[source/root design and test record](unison.md).
 
 The snippets were split from the read-only source `Z:\Prog\Scripts\Profiles\powershell_profile.ps1`. The source was not modified. Functionality was separated into kubectl, history, child-process execution, watch, Base64, file editing, and Windows PATH/symlink helpers. These snippets define functions/aliases when loaded; they do not run the functions' actions during profile loading.
 

@@ -150,7 +150,7 @@ case-insensitively.
 
 ## Catalog changes
 
-- `catalog/configs/psprofiles.yaml`:
+- `catalog/configs/profiles/powershell.yaml`:
   - `powershell.terminal-tab-identity-table`: `order: 80`.
   - `powershell.terminal-tab-identity`: `order: 81`. It doesn't declare a
     dependency on the table: both are always selected together, and the

@@ -1,0 +1,14 @@
+schema_version: 1
+configurations:
+  ssh.agent:
+    windows:
+      kind: ssh-agent
+      identity: id_ed25519
+      requires: [ssh.identity]
+  ssh.identity:
+    windows:
+      kind: ssh-identity
+      mode: existing
+      identity: id_ed25519
+      comment: mulle@winvm
+      source: {type: external-file, root: machine-secrets, path: sshkeys/default}

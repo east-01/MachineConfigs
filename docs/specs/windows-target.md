@@ -30,8 +30,10 @@ Operator decisions (2026-12-10):
 | `desktop.pinned-apps` | Dock | taskbar and Start layout policy |
 | `filevault.unattended-boot` | advisory check | none: BitLocker with a TPM unlocks without a person |
 | `windows.strip-onedrive` | none | uninstall plus policy |
+| `windows.disable-settings-sync` | none | machine policy |
 | `windows.wsl` | none | WSL 2, for the apps that need it |
 | `powershell.execution-policy` | none | advisory check (below) |
+| `windows.powershell-execution-policy` | none | current-user `RemoteSigned` policy |
 
 ## Elevation
 
@@ -43,6 +45,8 @@ The runner is never started as administrator for a local run. Consumers verify w
 - UAC can be answered with a different administrator account. Per-user settings therefore name the target user's SID and never rely on `HKCU` in the elevated process.
 
 **Execution policy.** Windows clients default to `Restricted`, which blocks every script. The printed commands start PowerShell with `-ExecutionPolicy RemoteSigned` for that process only, and elevated children get the policy of the process that started them. The machine's policy is never changed. `powershell.execution-policy` warns when the policy would stop the managed PowerShell profile from loading, and names the command to run by hand.
+
+`windows.powershell-execution-policy` is selected by `windows-base`. Apply sets `CurrentUser` to `RemoteSigned` without elevation and verify checks both the stored scope and effective policy. Machine or user Group Policy takes precedence; if it prevents `RemoteSigned`, the configuration reports unresolved state. The setup launcher uses a process-scoped `RemoteSigned` policy so it can run before this persistent setting is applied.
 
 ## Applications
 
@@ -110,16 +114,26 @@ Configuration `windows.strip-onedrive`, kind `strip-onedrive`, in the group `win
 
 **Operator decision (2026-12-10):** OneDrive is removed from every Windows machine. The validator requires `windows-base` in every Windows profile. This is the only configuration that removes software, and it can only remove OneDrive. Selecting it is the authorization that `AGENTS.md` asks for; unmanaged software is otherwise never removed.
 
-- **verify** (read-only) is MISSING while OneDrive is installed for this user or for all users, while the policy is not set, or while an empty OneDrive folder remains.
+- **verify** (read-only) is MISSING while OneDrive is installed for this user or for all users, while the policy is not set, while a redirected user folder still points into OneDrive, or while an empty OneDrive folder remains.
 - **apply**:
   1. Runs the uninstall command that OneDrive registered with Windows, the one Settings > Apps uses. Microsoft's public pages don't document the switches, so none are made up; an unrecognized command is reported and not run. The per-user install is removed unelevated, the all-users install in the elevated step.
   2. Sets `HKLM\SOFTWARE\Policies\Microsoft\Windows\OneDrive`, `DisableFileSyncNGSC` = 1 ("Prevent the usage of OneDrive for file storage"). It also hides OneDrive in File Explorer, and keeps sync blocked if an update or a new user account brings the app back. A failed uninstall stops before this.
-  3. Removes `%USERPROFILE%\OneDrive` and `OneDrive - <name>` if they are empty (a `desktop.ini` icon file doesn't count).
-- **Files are never deleted.** A folder with anything in it stays and is named in the report, without blocking convergence. Cloud files are not touched. Files that were online-only can be opened only at onedrive.com afterwards.
-- **Redirected folders are DRIFT.** If Desktop, Documents, Pictures or another user folder is inside OneDrive, nothing is changed. Turn off OneDrive's folder backup first, then run apply.
+  3. Moves redirected user folders such as Desktop, Documents, and Pictures into `%USERPROFILE%\OneDriveOld\<folder-name>` and updates their User Shell Folders registry entries. It preflights all destinations before moving anything. If a matching destination already exists, apply stops without moving data or uninstalling OneDrive; resolve the conflict and rerun.
+  4. Removes `%USERPROFILE%\OneDrive` and `OneDrive - <name>` if they are empty (a `desktop.ini` icon file doesn't count). Other nonempty OneDrive folders are kept and reported.
+- **Files are never deleted.** Redirected directories and their contents are moved, not merged or overwritten. Other nonempty OneDrive folders stay in place and are named in the report. Cloud files are not touched. Files that were online-only can be opened only at onedrive.com afterwards.
+- **Redirected folders:** verify reports MISSING while a user folder points into OneDrive, because apply can safely relocate it. Apply moves it under `OneDriveOld` and points Windows to the moved folder. Destination conflicts remain DRIFT.
 - **Not covered:** per-user installs of other accounts on the PC (the policy still blocks their sync), OneDrive folders outside the user profile, and the installer Windows keeps in `System32`.
 - **Undo:** delete the policy value as administrator, then install OneDrive again.
 - **Order:** it has no prerequisites, so it never waits for another item, but applications are installed first.
+
+### Settings synchronization
+
+Configuration `windows.disable-settings-sync`, kind `disable-settings-sync`, is included in `windows-base` and therefore selected on every Windows profile.
+
+- **verify** is read-only and reports MISSING unless all six `DWORD` policy values match.
+- **apply** creates `HKLM\SOFTWARE\Policies\Microsoft\Windows\SettingSync` and sets `DisableSettingSync`, `DisableApplicationSettingSync`, and `DisableAppSyncSettingSync` to `2`, with each corresponding `...UserOverride` value set to `1`. It requests elevation for this operation only and verifies the values afterward.
+- This disables Remember my preferences, application settings synchronization, and application list synchronization. It does not disable unrelated account or cloud services.
+- **Undo:** remove the six values (and the key if empty) as administrator.
 
 ### WSL
 
@@ -185,3 +199,25 @@ Everything below follows documentation or was seen on the build PC, but has not 
 | 2026-12-10 | Windows 11 build 26200 (build PC, unelevated, PowerShell 5.1) | Full suite: plan, providers, adapter, delivery, and the real consumers with fakes in temporary folders; every Windows script through the PowerShell parser; validator (builds a plan for every profile) | 197 tests OK (1 skipped); validator PASS |
 | 2026-12-10 | same | Trial `winvm` bundle in a temporary folder: the entry script refused this PC because its name isn't `winvm`; the bundled runner's `--audit --non-interactive`, started directly, read every node without changing anything | 12 CONVERGED, 4 MISSING, 6 BLOCKED, 1 MANUAL, exit 4: expected, this PC isn't managed |
 | — | Windows VM | **Not yet run:** any `-Apply`, elevated step or SCP delivery | — |
+
+## Managed command PATH and scripts
+
+`path-item` appends to user `HKCU\Environment\Path` without elevation, preserving
+order and `%VAR%` references as `REG_EXPAND_SZ`. Comparison ignores case/trailing
+backslashes and expands variables; apply broadcasts `WM_SETTINGCHANGE`.
+It neither creates directories nor removes deselected entries. Package probes
+refresh process PATH from the registry.
+
+`bin-script` installs under `%LOCALAPPDATA%\MachineConfigs\Scripts\<command>`
+and creates `%LOCALAPPDATA%\MachineConfigs\bin\<command>.cmd`. Runtime discovery
+uses Python 3.9+: `py -3`, then `python3`, then `python`. Arguments/exit codes
+pass through; files/shims use hash records and consented replacement.
+No machine-wide PATH or Python package dependency.
+See [design, manual setup and test record](unison.md).
+
+## Full VM profile verification
+
+On Windows 11 build 26300 with Python 3.12.6, catalog validation and all three
+`test_migration_integration.py` tests passed. They checked that `winvm-full`
+selects every Windows configuration, built its bundle with a test-owned
+Unison source, and ran a JSON dry-run. No configuration was applied to the VM.

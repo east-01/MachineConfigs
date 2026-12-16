@@ -1,0 +1,12 @@
+schema_version: 1
+configurations:
+  desktop.system-theme:
+    windows:
+      kind: system-theme
+      mode: dark
+  desktop.taskbar-settings:
+    windows:
+      kind: taskbar-settings
+      search: hide
+      widgets: false
+      resume: false

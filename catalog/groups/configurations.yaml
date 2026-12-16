@@ -1,6 +1,14 @@
+# File synchronization (opt-in).
+unison:
+  - package.unison
+  - unison.unattended
+  - unison.wrapper
+
 # Every Windows installation.
 windows-base:
   - windows.strip-onedrive
+  - windows.disable-settings-sync
+  - windows.powershell-execution-policy
 
 # Every installation: the TalosVPN tunnel plus endpoint switching.
 wireguard:

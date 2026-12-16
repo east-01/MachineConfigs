@@ -1060,6 +1060,12 @@ class FakeOp:
         self.calls.append((list(argv), dict(env or {})))
         return self.signin_code, self.signin_output
 
+    def interactive(self, argv, env=None):
+        self.calls.append((list(argv), dict(env or {})))
+        if argv[1:3] == ["account", "add"]:
+            self.accounts = '[{"email":"e@example.invalid"}]'
+        return 0
+
     def commands(self):
         return [argv[1:] for argv, _ in self.calls]
 
@@ -1077,7 +1083,7 @@ class OnePasswordOverSshTests(unittest.TestCase):
         return (patch("shutil.which", return_value="/opt/homebrew/bin/op"),
                 patch("runner.process.capture", side_effect=self.op.capture),
                 patch("runner.process.interactive_capture_stdout", side_effect=self.op.interactive_capture_stdout),
-                patch("runner.process.interactive", side_effect=AssertionError("app sign-in used over SSH")))
+                patch("runner.process.interactive", side_effect=self.op.interactive))
 
     def run_patched(self, function, *args):
         which, capture, signin, interactive = self.patched()
@@ -1125,7 +1131,7 @@ class OnePasswordOverSshTests(unittest.TestCase):
         self.op.accounts = "[]"
         result = self.run_patched(self.adapter.probe_readiness, {"kind": "onepassword-session"})
         self.assertEqual(result.status, MISSING)
-        self.assertIn("op account add", result.detail)
+        self.assertIn("--apply can set one up interactively", result.detail)
         self.assertEqual(self.op.commands(), [["account", "list", "--format", "json"]])
 
     def test_manual_probe_signed_out_mentions_password_and_disables_biometrics(self):
@@ -1166,12 +1172,56 @@ class OnePasswordOverSshTests(unittest.TestCase):
                 self.assertEqual(result.detail, "1Password sign-in did not return a session")
                 self.assertEqual(self.adapter._op_env, {})
 
-    def test_manual_apply_never_adds_an_account(self):
+    def test_manual_apply_runs_account_setup_then_signs_in(self):
         self.op.accounts = "[]"
-        result = self.run_patched(self.adapter.apply_readiness, {"kind": "onepassword-session"})
+        class TTY(io.StringIO):
+            def isatty(self):
+                return True
+        secret_key = "A3-TEST-SECRET-KEY"
+        with patch("sys.stdin", TTY("my.1password.com\ne@example.invalid\n")), \
+                patch("runner.onepassword.getpass.getpass", return_value=secret_key):
+            result = self.run_patched(self.adapter.apply_readiness, {"kind": "onepassword-session"})
+        self.assertEqual(result.status, CONVERGED)
+        self.assertEqual(self.op.commands(), [
+            ["account", "list", "--format", "json"],
+            ["account", "add", "--address", "my.1password.com", "--email", "e@example.invalid"],
+            ["account", "list", "--format", "json"],
+            ["signin"],
+        ])
+        account_argv, account_env = self.op.calls[1]
+        self.assertEqual(account_env.get("OP_SECRET_KEY"), secret_key)
+        self.assertNotIn(secret_key, account_argv)
+        self.assertNotIn("OP_SECRET_KEY", self.op.calls[2][1])
+        self.assertNotIn("OP_SECRET_KEY", self.op.calls[3][1])
+        self.assertNotIn(secret_key, self.adapter._op_env.values())
+        self.assertNotIn(TOKEN, result.detail)
+
+    def test_manual_apply_canceled_secret_key_prompt_does_not_add_account(self):
+        self.op.accounts = "[]"
+        class TTY(io.StringIO):
+            def isatty(self):
+                return True
+        with patch("sys.stdin", TTY("my.1password.com\ne@example.invalid\n")), \
+                patch("runner.onepassword.getpass.getpass", return_value=""):
+            result = self.run_patched(self.adapter.apply_readiness, {"kind": "onepassword-session"})
         self.assertEqual(result.status, MISSING)
-        self.assertIn("op account add", result.detail)
+        self.assertNotIn(["account", "add", "--address", "my.1password.com",
+                          "--email", "e@example.invalid"], self.op.commands())
         self.assertNotIn(["signin"], self.op.commands())
+
+    def test_manual_apply_without_tty_does_not_try_to_add_an_account(self):
+        self.op.accounts = "[]"
+        with patch("sys.stdin", io.StringIO("")):
+            result = self.run_patched(self.adapter.apply_readiness, {"kind": "onepassword-session"})
+        self.assertEqual(result.status, MISSING)
+        self.assertIn("Rerun --apply with an interactive terminal", result.detail)
+        self.assertNotIn(["signin"], self.op.commands())
+        self.assertFalse(any(command[:2] == ["account", "add"] for command in self.op.commands()))
+
+    def test_audit_live_test_never_adds_an_account(self):
+        self.op.accounts = "[]"
+        result = self.run_patched(self.adapter.live_test, {"kind": "onepassword-session"})
+        self.assertEqual(result.status, MISSING)
         self.assertFalse(any(command[:2] == ["account", "add"] for command in self.op.commands()))
 
     def test_full_apply_scopes_token_and_keeps_it_out_of_argv_and_reports(self):
