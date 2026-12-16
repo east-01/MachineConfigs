@@ -50,7 +50,8 @@ for config_id, definition in configurations.items():
             assert any(effective[dep][platform]["kind"].endswith("-profile-loader") for dep in requirements), (
                 config_id, platform, "path-item requires a shell loader")
         if (platform, spec["kind"]) in build.CONSUMERS and spec["kind"] not in {
-            "package", "os-app", "pinned-apps",
+            # Pin lists come from the profile; profiles that use them are built below.
+            "package", "os-app", "pinned-apps", "explorer-pins", "desktop-wallpaper",
         } and not spec["kind"].endswith(("-profile-loader", "-profile-snippet")):
             if build.CONSUMERS[(platform, spec["kind"])].get("section") == "Readiness checks":
                 build.readiness_args(config_id, spec, platform, effective)

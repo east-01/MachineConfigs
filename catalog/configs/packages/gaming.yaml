@@ -1,7 +1,14 @@
 # Logical package IDs; provider identifiers remain platform-specific.
 configurations:
   package.epic-games-launcher:
-    windows: {kind: package, provider: winget, package: EpicGames.EpicGamesLauncher}
+    windows:
+      kind: package
+      provider: winget
+      package: EpicGames.EpicGamesLauncher
+      launch: aumid@{6D809377-6AF0-444B-8957-A3773F02200E}\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe
+      verify:
+        files: ['%ProgramFiles%\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe']
+        note: Path seen on Ethan-Desktop, Windows 11 build 26200, on 2026-12-16.
     macos: {kind: package, provider: manual, url: 'https://launcher.epicgames.com/'}
     linux: {kind: package, provider: manual, url: 'https://launcher.epicgames.com/'}
   package.minecraft-launcher:
@@ -9,18 +16,45 @@ configurations:
     macos: {kind: package, provider: manual, url: 'https://www.minecraft.net/download'}
     linux: {kind: package, provider: manual, url: 'https://www.minecraft.net/download'}
   package.prism-launcher:
-    windows: {kind: package, provider: winget, package: PrismLauncher.PrismLauncher}
+    windows:
+      kind: package
+      provider: winget
+      package: PrismLauncher.PrismLauncher
+      launch: aumid@C:\Users\mulle\AppData\Local\Programs\PrismLauncher\prismlauncher.exe
+      verify:
+        files: ['%LOCALAPPDATA%\Programs\PrismLauncher\prismlauncher.exe']
+        note: Path seen on Ethan-Desktop, Windows 11 build 26200, on 2026-12-16.
     macos: {kind: package, provider: homebrew-cask, package: prismlauncher}
     linux: {kind: package, provider: apt, package: prismlauncher}
   package.roblox:
-    windows: {kind: package, provider: winget, package: Roblox.Roblox}
+    windows:
+      kind: package
+      provider: winget
+      package: Roblox.Roblox
+      verify:
+        files: ['%LOCALAPPDATA%\Roblox\Versions\version-*\RobloxPlayerBeta.exe']
+        note: Path seen on Ethan-Desktop, Windows 11 build 26200, on 2026-12-16.
     macos: {kind: package, provider: manual, url: 'https://www.roblox.com/download'}
   package.steam:
-    windows: {kind: package, provider: winget, package: Valve.Steam}
+    windows:
+      kind: package
+      provider: winget
+      package: Valve.Steam
+      launch: aumid@Valve.Steam.Client
+      verify:
+        files: ['%ProgramFiles(x86)%\Steam\steam.exe']
+        note: Path seen on Ethan-Desktop, Windows 11 build 26200, on 2026-12-16.
     macos: {kind: package, provider: homebrew-cask, package: steam}
     linux: {kind: package, provider: apt, package: steam-installer}
   package.ubisoft-connect:
-    windows: {kind: package, provider: winget, package: Ubisoft.Connect}
+    windows:
+      kind: package
+      provider: winget
+      package: Ubisoft.Connect
+      launch: aumid@Ubisoft.UPC.MainProcess
+      verify:
+        files: ['%ProgramFiles(x86)%\Ubisoft\Ubisoft Game Launcher\UbisoftConnect.exe']
+        note: Path seen on Ethan-Desktop, Windows 11 build 26200, on 2026-12-16.
   package.wizard101:
     windows: {kind: package, provider: manual, url: 'https://www.wizard101.com/game/how-to-download'}
     macos: {kind: package, provider: manual, url: 'https://www.wizard101.com/game/download-mac'}

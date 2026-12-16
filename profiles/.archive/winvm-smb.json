@@ -1,0 +1,25 @@
+{
+  "schema_version": 2,
+  "id": "winvm-smb",
+  "test_profile_for": ["smb.storage"],
+  "identity": {
+    "hostname": "winvm",
+    "intended_dns_name": "winvm.lan",
+    "model_family": "Virtual Machine",
+    "processor": "Virtual Processor",
+    "architecture": "x64",
+    "operating_system": "windows",
+    "enrollment_binding": null
+  },
+  "configuration_groups": [],
+  "configuration_includes": ["smb.storage"],
+  "configuration_excludes": [],
+  "configuration_settings": {
+    "wireguard.talos-tunnel": {"allowed_ips": ["10.8.0.0/24", "10.13.0.0/24"]},
+    "network.private-connection": {
+      "trusted_networks": [
+        {"profile_name": "TalosVPN", "interface_alias": "TalosVPN", "ipv4_subnet": "10.8.0.0/24"}
+      ]
+    }
+  }
+}

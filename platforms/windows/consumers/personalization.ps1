@@ -55,16 +55,34 @@ if (-not $activated) {
     Stop-Consumer 4 'Unresolved: Windows activation is required before MachineConfigs changes personalization; no settings were changed.'
 }
 
+# Windows' User Choice Protection Driver (UCPD) refuses some Explorer values,
+# such as TaskbarDa, to scripts. Apply the rest, then name what the operator
+# must switch in Settings; never try to get around the protection.
+$switches = @{
+    TaskbarDa = 'Widgets (Settings > Personalization > Taskbar)'
+    TaskbarResumeApp = 'Resume (Settings > Apps > Resume)'
+    SearchboxTaskbarMode = 'Search (Settings > Personalization > Taskbar)'
+}
+$blocked = @()
 foreach ($entry in $desired) {
-    if (-not (Test-Path -LiteralPath $entry.Path)) {
-        New-Item -Path $entry.Path -Force | Out-Null
+    try {
+        if (-not (Test-Path -LiteralPath $entry.Path)) {
+            New-Item -Path $entry.Path -Force | Out-Null
+        }
+        $current = Get-ItemProperty -LiteralPath $entry.Path -Name $entry.Name -ErrorAction SilentlyContinue
+        if ($null -eq $current -or $null -eq $current.($entry.Name)) {
+            New-ItemProperty -LiteralPath $entry.Path -Name $entry.Name -Value ([int]$entry.Value) `
+                -PropertyType DWord -Force | Out-Null
+        } else {
+            Set-ItemProperty -LiteralPath $entry.Path -Name $entry.Name -Value ([int]$entry.Value)
+        }
+    } catch [UnauthorizedAccessException], [Security.SecurityException] {
+        $label = if ($switches.ContainsKey($entry.Name)) { $switches[$entry.Name] } else { $entry.Name }
+        $blocked += "$label, to $(if ($entry.Value) { 'on' } else { 'off' })"
     }
-    $current = Get-ItemProperty -LiteralPath $entry.Path -Name $entry.Name -ErrorAction SilentlyContinue
-    if ($null -eq $current -or $null -eq $current.($entry.Name)) {
-        New-ItemProperty -LiteralPath $entry.Path -Name $entry.Name -Value ([int]$entry.Value) `
-            -PropertyType DWord -Force | Out-Null
-    } else {
-        Set-ItemProperty -LiteralPath $entry.Path -Name $entry.Name -Value ([int]$entry.Value)
-    }
+}
+if ($blocked) {
+    Stop-Consumer 4 ("Unresolved: Windows blocks scripts from changing these settings; switch them by hand, then run apply again: " +
+        "$($blocked -join '; '). The other settings were applied.")
 }
 Stop-Consumer 0 "Applied $ConfigId. Sign out and back in for Explorer to reflect taskbar/theme changes."

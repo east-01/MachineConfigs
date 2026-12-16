@@ -17,7 +17,7 @@ tests and dry-runs do not replace validation on the target machines.
 
 ## First review on Mack
 
-See [the concise machine setup runbooks](docs/runbooks.md) for the Mack deployment steps and Windows/Linux support status.
+See [the concise machine setup runbooks](docs/runbooks.md) for the Windows install steps (including what to save before a reset), the Mack deployment steps, and Linux support status.
 
 Build the Mack distribution locally. On Windows, the PowerShell wrapper prepares the Python environment:
 
@@ -69,7 +69,7 @@ Review the dry run (the execution order), then `--audit` for a read-only report 
 - `config/`: shared and platform-specific intent.
 - `schemas/`, `distpy/tests/`, `docs/`: validation, tests, decisions and operator guidance.
 
-See [architecture](docs/architecture.md), [Windows script review](docs/existing-scripts-review.md), [outstanding decisions](docs/outstanding-decisions.md), and the [2026-12-10 project audit](docs/project-audit-2026-12-10.md).
+See [architecture](docs/architecture.md), [Windows script review](docs/existing-scripts-review.md), and [outstanding decisions](docs/outstanding-decisions.md).
 See [pinned apps](docs/specs/pinned-apps.md) for the Dock, taskbar and Start menu order.
 See the [feature reference](docs/features/README.md) for available configurations and profile options.
 See the [distribution pipeline specification](docs/specs/distribution-pipeline.md) for bundle contents and delivery behavior.

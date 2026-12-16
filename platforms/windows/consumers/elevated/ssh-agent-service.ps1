@@ -1,4 +1,5 @@
-param([Parameter(Mandatory = $true)][hashtable]$Request)
+# The request arrives as an object read from JSON (Read-JsonFile), never a hashtable.
+param([Parameter(Mandatory = $true)]$Request)
 $ErrorActionPreference = 'Stop'
 $service = Get-Service -Name ssh-agent -ErrorAction SilentlyContinue
 if (-not $service) { return @{ Code = 4; Message = 'Windows OpenSSH Authentication Agent service is unavailable.' } }

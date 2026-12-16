@@ -1,0 +1,22 @@
+{
+  "schema_version": 2,
+  "id": "desktop",
+  "test_profile_for": [
+    "powershell.terminal-tab-identity-table",
+    "powershell.terminal-tab-identity"
+  ],
+  "identity": {
+    "hostname": "Ethan-Desktop",
+    "intended_dns_name": null,
+    "architecture": "x64",
+    "operating_system": "windows",
+    "enrollment_binding": null
+  },
+  "configuration_groups": [],
+  "configuration_includes": [
+    "powershell.terminal-tab-identity-table",
+    "powershell.terminal-tab-identity"
+  ],
+  "configuration_excludes": [],
+  "configuration_settings": {}
+}

@@ -67,21 +67,27 @@ function Test-Path {
 ONEDRIVE = r"""
 ${env:ProgramFiles(x86)} = Join-Path $env:ProgramFiles 'x86'
 function global:State([string]$Name) { Join-Path $env:ProgramData $Name }
+# User Shell Folders ("shell") and Shell Folders ("legacy") are JSON maps.
+function global:Folder-State([string]$LiteralPath) {
+    if ($LiteralPath -like '*User Shell Folders') { 'shell' } elseif ($LiteralPath -like '*\Shell Folders') { 'legacy' }
+}
 function Get-ItemProperty {
-    param([string]$LiteralPath, [string]$Path)
+    param([string]$LiteralPath, [string]$Path, [string]$Name)
     if ($Path) { return }
-    $name = switch -Wildcard ($LiteralPath) {
+    $state = switch -Wildcard ($LiteralPath) {
         'HKCU:*OneDriveSetup.exe' { 'user' }
         'HKLM:\SOFTWARE\Microsoft*OneDriveSetup.exe' { 'machine' }
         'HKLM:*Policies*' { 'policy' }
-        '*User Shell Folders' { 'shell' }
-        default { 'none' }
+        default { Folder-State $LiteralPath }
     }
-    if (-not [IO.File]::Exists((State $name))) { return }
-    $text = [IO.File]::ReadAllText((State $name))
-    switch ($name) {
+    if (-not $state -or -not [IO.File]::Exists((State $state))) { return }
+    $text = [IO.File]::ReadAllText((State $state))
+    switch ($state) {
         'policy' { [pscustomobject]@{ DisableFileSyncNGSC = 1 } }
-        'shell' { [pscustomobject]@{ Desktop = "$env:USERPROFILE\Desktop"; Personal = $text } }
+        { $_ -in 'shell', 'legacy' } {
+            $map = $text | ConvertFrom-Json
+            if (-not $Name -or $map.PSObject.Properties[$Name]) { $map }
+        }
         default { [pscustomobject]@{ UninstallString = $text } }
     }
 }
@@ -89,8 +95,29 @@ function Start-Sleep { }
 function New-Item { }
 function New-ItemProperty { [IO.File]::WriteAllText((State 'policy'), '1') }
 function Set-ItemProperty {
-    param([string]$LiteralPath, [string]$Name, [string]$Value)
-    if ($Name -eq 'Personal') { [IO.File]::WriteAllText((State 'shell'), $Value) }
+    param([string]$LiteralPath, [string]$Name, [string]$Value, [string]$Type, $ErrorAction)
+    $state = Folder-State $LiteralPath
+    $map = @{}
+    if ([IO.File]::Exists((State $state))) {
+        ([IO.File]::ReadAllText((State $state)) | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $map[$_.Name] = $_.Value }
+    }
+    $map[$Name] = $Value
+    [IO.File]::WriteAllText((State $state), ($map | ConvertTo-Json))
+}
+# Conflict answers, one per line in the state file "answers"; none left means
+# nobody can answer, as with -NonInteractive. "resolve" deletes the home copy
+# first, like an operator settling the conflict by hand, then presses Enter.
+function Read-Host {
+    param([string]$Prompt)
+    [IO.File]::AppendAllText((State 'prompts'), "$Prompt`n")
+    $lines = @(if ([IO.File]::Exists((State 'answers'))) { [IO.File]::ReadAllLines((State 'answers')) })
+    if (-not $lines) { throw 'PowerShell is in NonInteractive mode.' }
+    [IO.File]::WriteAllLines((State 'answers'), [string[]]@($lines | Select-Object -Skip 1))
+    if ($lines[0] -eq 'resolve') {
+        [IO.File]::Delete((Join-Path $env:USERPROFILE 'Desktop\same.txt'))
+        return ''
+    }
+    $lines[0]
 }
 function Start-Process {
     param([string]$FilePath, $ArgumentList, $Verb, [switch]$NoNewWindow, [switch]$Wait, [switch]$PassThru)
@@ -111,7 +138,10 @@ function Start-Process {
 WSL = r"""
 function global:State([string]$Name) { Join-Path $env:ProgramData $Name }
 function Get-CimInstance([string]$ClassName, [string]$Filter) {
-    if ($ClassName -eq 'Win32_Processor') { return [pscustomobject]@{ VirtualizationFirmwareEnabled = ($env:FAKE_VIRTUAL -ne 'no') } }
+    # FAKE_VIRTUAL: unset = firmware reports it; 'hypervisor' = only a running
+    # hypervisor shows it (the processor flag reads false); 'no' = neither.
+    if ($ClassName -eq 'Win32_Processor') { return [pscustomobject]@{ VirtualizationFirmwareEnabled = (-not $env:FAKE_VIRTUAL) } }
+    if ($ClassName -eq 'Win32_ComputerSystem') { return [pscustomobject]@{ HypervisorPresent = ($env:FAKE_VIRTUAL -eq 'hypervisor') } }
     [pscustomobject]@{ InstallState = $(if ([IO.File]::Exists((State 'feature'))) { 1 } else { 2 }) }
 }
 function Get-Service([string]$Name) { if ([IO.File]::Exists((State 'restarted'))) { [pscustomobject]@{ Name = $Name } } }
@@ -264,6 +294,383 @@ exit $bad""")
         code, output = self.consumer("ssh-identity.ps1", args + " -Mode apply")
         self.assertEqual(code, 5, output)
         self.assertEqual((self.base / "UserProfile" / ".ssh" / "id_ed25519").read_bytes(), b"user-owned key")
+
+    PRIVATE_CONNECTION_FAKES = r"""
+function Get-NetConnectionProfile {
+    [pscustomobject]@{ Name = 'TalosVPN'; InterfaceAlias = 'TalosVPN'; InterfaceIndex = 7; NetworkCategory = '__CATEGORY__' }
+    [pscustomobject]@{ Name = 'Home'; InterfaceAlias = 'Ethernet'; InterfaceIndex = 3; NetworkCategory = 'Public' }
+}
+function Get-NetIPAddress {
+    param([int]$InterfaceIndex, [string]$AddressFamily, $ErrorAction)
+    if ($InterfaceIndex -eq 7) { [pscustomobject]@{ IPAddress = '10.8.0.23' } }
+    else { [pscustomobject]@{ IPAddress = '192.168.8.23' } }
+}
+"""
+
+    def private_connection(self, mode, category, profile_name="TalosVPN"):
+        networks = [{"profile_name": profile_name, "interface_alias": "TalosVPN", "ipv4_subnet": "10.8.0.0/24"}]
+        encoded = base64.b64encode(json.dumps(networks).encode()).decode()
+        return self.consumer("private-connection.ps1", f"-Mode {mode} -ConfigId network.private-connection "
+                             f"-NetworksBase64 {encoded}",
+                             self.PRIVATE_CONNECTION_FAKES.replace("__CATEGORY__", category))
+
+    def test_private_connection_verify_matches_trusted_network(self):
+        # Regression: @() over the match list threw "Argument types do not match" in PowerShell 5.1.
+        code, output = self.private_connection("verify", "Private")
+        self.assertEqual(code, 0, output)
+        self.assertIn("Verified all 1 configured trusted networks are Private", output)
+        code, output = self.private_connection("verify", "Public")
+        self.assertEqual(code, 4, output)
+        self.assertIn("not Private: TalosVPN on TalosVPN", output)
+
+    def test_private_connection_elevated_step_sets_only_matched_profiles(self):
+        # Regression: a [hashtable] $Request refused the object Read-JsonFile returns.
+        networks = [{"profile_name": "TalosVPN", "interface_alias": "TalosVPN", "ipv4_subnet": "10.8.0.0/24"}]
+        fakes = self.PRIVATE_CONNECTION_FAKES.replace("__CATEGORY__", "Public") + r"""
+function Set-NetConnectionProfile { param([int]$InterfaceIndex, [string]$NetworkCategory, $ErrorAction)
+    Write-Host "SET $InterfaceIndex $NetworkCategory" }
+"""
+        code, output = self.operation("private-connection.ps1", {"Networks": networks}, fakes)
+        self.assertEqual(code, 0, output)
+        self.assertIn("SET 7 Private", output)
+        self.assertNotIn("SET 3", output)
+
+    def test_elevated_steps_accept_a_request_read_from_json(self):
+        for script in sorted((CONSUMERS / "elevated").glob("*.ps1")):
+            with self.subTest(script=script.name):
+                self.assertNotRegex(script.read_text(encoding="utf-8"), r"(?i)\[hashtable\]\s*\$Request")
+
+    def test_private_connection_sends_the_networks_themselves_to_the_elevated_step(self):
+        # Regression: @(ConvertFrom-Json ...) nested the list, so the request read
+        # {"Networks": [{"value": [...], "Count": 1}]}, matched nothing, and changed nothing.
+        sent = self.base / "request.json"
+        fakes = self.PRIVATE_CONNECTION_FAKES.replace("__CATEGORY__", "Public") + rf"""
+# The real Invoke-Elevated writes request.json; keep a copy and answer for the UAC child.
+function Start-Process {{
+    param([string]$FilePath, $ArgumentList, $Verb, [switch]$NoNewWindow, [switch]$Wait, [switch]$PassThru)
+    if ($ArgumentList -match '-WorkDirectory "([^"]+)"') {{
+        Copy-Item -LiteralPath (Join-Path $Matches[1] 'request.json') -Destination '{sent}'
+        [IO.File]::WriteAllText((Join-Path $Matches[1] 'result.json'), '{{"Code": 0, "Message": "ok"}}')
+    }}
+    [pscustomobject]@{{ ExitCode = 0 }}
+}}
+"""
+        networks = [{"profile_name": "TalosVPN", "interface_alias": "TalosVPN", "ipv4_subnet": "10.8.0.0/24"}]
+        encoded = base64.b64encode(json.dumps(networks).encode()).decode()
+        self.consumer("private-connection.ps1", f"-Mode apply -ConfigId n -NetworksBase64 {encoded}", fakes)
+        self.assertEqual(json.loads(sent.read_text(encoding="utf-8-sig"))["Networks"], networks)
+
+    def test_private_connection_elevated_step_fails_when_nothing_matches(self):
+        fakes = self.PRIVATE_CONNECTION_FAKES.replace("__CATEGORY__", "Public") + r"""
+function Set-NetConnectionProfile { Write-Host 'SET' }
+"""
+        code, output = self.operation("private-connection.ps1", {"Networks": [{"value": [], "Count": 1}]}, fakes)
+        self.assertEqual(code, 4, output)
+        self.assertIn("No configured trusted network matched", output)
+        self.assertNotIn("SET", output)
+
+    def test_private_connection_requires_exact_profile_name(self):
+        code, output = self.private_connection("verify", "Public", profile_name="TalosVPN 2")
+        self.assertEqual(code, 4, output)
+        self.assertIn("no exact trusted-network match", output)
+
+    # An in-memory registry; UCPD-protected names throw like the real provider does.
+    PERSONALIZATION_FAKES = r"""
+$global:mcfgRegistry = @{}
+$global:mcfgProtected = @(__PROTECTED__)
+function Get-ItemProperty { param([string]$LiteralPath, [string]$Name, $ErrorAction)
+    $key = "$LiteralPath|$Name"
+    if ($global:mcfgRegistry.ContainsKey($key)) { [pscustomobject]@{ $Name = $global:mcfgRegistry[$key] } } }
+function Test-Path { param([string]$LiteralPath) $true }
+function New-Item { }
+function Write-Value([string]$Path, [string]$Name, $Value) {
+    if ($global:mcfgProtected -contains $Name) {
+        Write-Error -Exception ([UnauthorizedAccessException]::new('Attempted to perform an unauthorized operation.')) -ErrorAction Stop
+    }
+    $global:mcfgRegistry["$Path|$Name"] = $Value
+    Write-Host "SET $Name=$Value"
+}
+function New-ItemProperty { param([string]$LiteralPath, [string]$Name, $Value, $PropertyType, [switch]$Force) Write-Value $LiteralPath $Name $Value }
+function Set-ItemProperty { param([string]$LiteralPath, [string]$Name, $Value) Write-Value $LiteralPath $Name $Value }
+function Get-CimInstance { [pscustomobject]@{ LicenseStatus = 1; Name = 'Windows(R), Professional edition' } }
+"""
+
+    def personalization(self, protected):
+        settings = base64.b64encode(json.dumps({"widgets": False, "resume": False}).encode()).decode()
+        names = ", ".join(f"'{name}'" for name in protected)
+        return self.consumer("personalization.ps1", "-Mode apply -ConfigId desktop.taskbar-settings "
+                             f"-Kind taskbar-settings -SettingsBase64 {settings}",
+                             self.PERSONALIZATION_FAKES.replace("__PROTECTED__", names))
+
+    def test_taskbar_settings_apply_all_values(self):
+        code, output = self.personalization([])
+        self.assertEqual(code, 0, output)
+        for name in ("SearchboxTaskbarMode=0", "TaskbarDa=0", "TaskbarResumeApp=0"):
+            self.assertIn(f"SET {name}", output)
+
+    def test_taskbar_settings_report_values_windows_protects(self):
+        # Regression: UCPD refuses TaskbarDa; the step stopped with "unauthorized operation".
+        code, output = self.personalization(["TaskbarDa"])
+        self.assertEqual(code, 4, output)
+        self.assertIn("SET SearchboxTaskbarMode=0", output)
+        self.assertIn("SET TaskbarResumeApp=0", output)
+        self.assertNotIn("SET TaskbarDa", output)
+        self.assertIn("Widgets (Settings > Personalization > Taskbar), to off", output)
+        self.assertIn("The other settings were applied", output)
+
+    LAUNCHER_FAKES = r"""
+function Get-ItemProperty { param([string]$LiteralPath, $ErrorAction)
+    [pscustomobject]@{ Desktop = '%USERPROFILE%\Desktop' } }
+"""
+
+    def launcher(self, mode, profile="winvm"):
+        return self.consumer("setup-launcher.ps1", f"-Mode {mode} -ConfigId desktop.setup-launcher -ProfileId {profile}",
+                             self.LAUNCHER_FAKES)
+
+    def test_setup_launcher_is_written_to_the_desktop_and_verified(self):
+        desktop = self.base / "UserProfile" / "Desktop"
+        code, output = self.launcher("verify")
+        self.assertEqual(code, 4, output)
+        self.assertIn("does not exist yet", output)
+        desktop.mkdir()
+        code, output = self.launcher("verify")
+        self.assertEqual(code, 4, output)
+        self.assertIn("is absent", output)
+        self.assertEqual(list(desktop.iterdir()), [])  # verify changes nothing
+        code, output = self.launcher("apply")
+        self.assertEqual(code, 0, output)
+        data = (desktop / "Finish MachineConfigs setup.bat").read_bytes()
+        self.assertIn(b"\r\n", data)
+        self.assertNotIn(b"\n", data.replace(b"\r\n", b""))
+        self.assertIn(b"-File mcfg\\configuremachine.ps1 -Profile winvm -Apply\r\n", data)
+        self.assertTrue(data.endswith(b"pause\r\n"))
+        self.assertEqual(self.launcher("verify")[0], 0)
+        # Another profile's launcher is ours but out of date: apply rewrites it.
+        code, output = self.launcher("verify", profile="desktop")
+        self.assertEqual(code, 4, output)
+        self.assertIn("out of date", output)
+        self.assertEqual(self.launcher("apply", profile="desktop")[0], 0)
+        self.assertIn(b"-Profile desktop -Apply", (desktop / "Finish MachineConfigs setup.bat").read_bytes())
+
+    def test_setup_launcher_never_replaces_a_foreign_file(self):
+        desktop = self.base / "UserProfile" / "Desktop"
+        desktop.mkdir()
+        (desktop / "Finish MachineConfigs setup.bat").write_bytes(b"@echo my own script\r\n")
+        code, output = self.launcher("apply")
+        self.assertEqual(code, 5, output)
+        self.assertIn("was not written by MachineConfigs", output)
+        self.assertEqual((desktop / "Finish MachineConfigs setup.bat").read_bytes(), b"@echo my own script\r\n")
+
+    # A Shell.Application stand-in: the pinned paths, one per line, in the state
+    # file "pins"; Quick access also lists one unpinned, frequently used folder.
+    EXPLORER_FAKES = r"""
+function global:State([string]$Name) { Join-Path $env:ProgramData $Name }
+function global:Pins { if ([IO.File]::Exists((State 'pins'))) { @([IO.File]::ReadAllLines((State 'pins')) | Where-Object { $_ }) } }
+function global:New-FakeItem([string]$Path, [bool]$Pinned) {
+    $item = [pscustomobject]@{ Path = $Path; Pinned = $Pinned }
+    $item | Add-Member ScriptMethod ExtendedProperty { param($Name) $this.Pinned }
+    $item | Add-Member ScriptMethod InvokeVerb {
+        param($Verb)
+        $list = @(Pins)
+        if ($Verb -eq 'pintohome') { $list += $this.Path } else { $list = @($list | Where-Object { $_ -ne $this.Path }) }
+        [IO.File]::WriteAllLines((State 'pins'), [string[]]$list)
+        [IO.File]::AppendAllText((State 'verbs'), "$Verb $($this.Path)`n")
+    }
+    $item
+}
+function New-Object {
+    param([string]$ComObject)
+    $shell = [pscustomobject]@{}
+    $shell | Add-Member ScriptMethod Namespace {
+        param($Path)
+        if ($Path -like 'shell:::*') {
+            $namespace = [pscustomobject]@{}
+            $namespace | Add-Member ScriptMethod Items { @(Pins | ForEach-Object { New-FakeItem $_ $true }) + @(New-FakeItem 'C:\Frequent' $false) }
+            return $namespace
+        }
+        [pscustomobject]@{ Self = (New-FakeItem $Path $false) }
+    }
+    $shell
+}
+function Start-Sleep { }
+"""
+
+    def explorer(self, mode, folders):
+        encoded = base64.b64encode(json.dumps(folders).encode()).decode()
+        return self.consumer("explorer-pins.ps1", f"-Mode {mode} -ConfigId desktop.explorer-pins -FoldersBase64 {encoded}",
+                             self.EXPLORER_FAKES)
+
+    def explorer_setup(self, pins):
+        home = self.base / "UserProfile"
+        for name in ("Desktop", "Downloads", "Other"):
+            (home / name).mkdir(exist_ok=True)
+        (self.base / "ProgramData" / "pins").write_text("\n".join(str(home / pin) for pin in pins) + "\n")
+        return home
+
+    def pins(self):
+        return [line for line in (self.base / "ProgramData" / "pins").read_text().splitlines() if line]
+
+    def verbs(self):
+        path = self.base / "ProgramData" / "verbs"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def test_explorer_pins_are_set_in_the_exact_order(self):
+        home = self.explorer_setup(["Downloads", "Other"])
+        folders = ["%USERPROFILE%\\Desktop", "%USERPROFILE%\\Downloads", "%USERPROFILE%"]
+        code, output = self.explorer("verify", folders)
+        self.assertEqual(code, 4, output)
+        self.assertEqual(self.verbs(), [])  # verify changes nothing
+        code, output = self.explorer("apply", folders)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.pins(), [str(home / "Desktop"), str(home / "Downloads"), str(home)])
+        self.assertNotIn("C:\\Frequent", " ".join(self.verbs()))  # frequent folders are left alone
+        self.assertEqual(self.explorer("verify", folders)[0], 0)
+
+    def test_explorer_pins_keep_the_correct_start(self):
+        home = self.explorer_setup(["Desktop", "Other"])
+        code, output = self.explorer("apply", [str(home / "Desktop"), str(home / "Downloads")])
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.verbs(), [f"unpinfromhome {home / 'Other'}", f"pintohome {home / 'Downloads'}"])
+
+    def test_explorer_pins_create_missing_folders(self):
+        home = self.explorer_setup([])
+        folders = [str(home / "Desktop"), str(home / "Sync"), str(home / "Downloads")]
+        code, output = self.explorer("verify", folders)
+        self.assertEqual(code, 4, output)
+        self.assertIn("apply creates them", output)
+        self.assertFalse((home / "Sync").exists())  # verify changes nothing
+        code, output = self.explorer("apply", folders)
+        self.assertEqual(code, 0, output)
+        self.assertTrue((home / "Sync").is_dir())
+        self.assertEqual(self.pins(), folders)
+
+    def test_explorer_pins_report_a_folder_that_cannot_be_created(self):
+        home = self.explorer_setup([])
+        (home / "a-file").write_text("not a folder")
+        folders = [str(home / "Desktop"), str(home / "a-file" / "sub"), str(home / "Downloads")]
+        code, output = self.explorer("apply", folders)
+        self.assertEqual(code, 4, output)
+        self.assertIn("could not be created", output)
+        self.assertEqual(self.pins(), [str(home / "Desktop"), str(home / "Downloads")])
+        self.assertEqual((home / "a-file").read_text(), "not a folder")
+
+    # -- wallpaper -----------------------------------------------------------------
+    # HKCU\Control Panel\Desktop as a JSON map in the state file "desktop";
+    # SystemParametersInfo is replaced by a type that records its calls.
+    WALLPAPER_FAKES = r"""
+function global:State([string]$Name) { Join-Path $env:ProgramData $Name }
+function global:Desktop-Map {
+    $map = @{}
+    if ([IO.File]::Exists((State 'desktop'))) {
+        ([IO.File]::ReadAllText((State 'desktop')) | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $map[$_.Name] = $_.Value }
+    }
+    $map
+}
+function Get-ItemProperty { param([string]$LiteralPath, $ErrorAction) [pscustomobject](Desktop-Map) }
+function Set-ItemProperty {
+    param([string]$LiteralPath, [string]$Name, $Value)
+    $map = Desktop-Map; $map[$Name] = [string]$Value
+    [IO.File]::WriteAllText((State 'desktop'), ($map | ConvertTo-Json))
+}
+function Get-CimInstance {
+    if ($env:FAKE_UNACTIVATED) { return }
+    [pscustomobject]@{ LicenseStatus = 1; Name = 'Windows(R), Professional edition' }
+}
+function Add-Type {
+    Microsoft.PowerShell.Utility\Add-Type -TypeDefinition @'
+public static class MachineConfigsWallpaper {
+    public static bool Set(string path) {
+        System.IO.File.AppendAllText(System.IO.Path.Combine(System.Environment.GetEnvironmentVariable("ProgramData"), "spi"), path + "\n");
+        return true;
+    }
+}
+'@
+}
+"""
+
+    def wallpaper(self, mode, fit="fit"):
+        return self.consumer("desktop-wallpaper.ps1", f"-Mode {mode} -ConfigId desktop.wallpaper "
+                             f"-Source '{self.base / 'bundle' / 'MountainWorld.jpg'}' -Fit {fit}", self.WALLPAPER_FAKES)
+
+    def wallpaper_setup(self):
+        (self.base / "bundle").mkdir()
+        (self.base / "bundle" / "MountainWorld.jpg").write_bytes(b"jpeg bytes")
+        return self.base / "LocalAppData" / "MachineConfigs" / "Wallpaper" / "MountainWorld.jpg"
+
+    def test_wallpaper_is_installed_and_set_with_its_fit(self):
+        image = self.wallpaper_setup()
+        code, output = self.wallpaper("verify")
+        self.assertEqual(code, 4, output)
+        self.assertFalse(image.exists())  # verify changes nothing
+        code, output = self.wallpaper("apply")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(image.read_bytes(), b"jpeg bytes")
+        desktop = json.loads((self.base / "ProgramData" / "desktop").read_text())
+        self.assertEqual((desktop["Wallpaper"], desktop["WallpaperStyle"], desktop["TileWallpaper"]), (str(image), "6", "0"))
+        self.assertEqual((self.base / "ProgramData" / "spi").read_text().splitlines(), [str(image)])
+        self.assertEqual(self.wallpaper("verify")[0], 0)
+        # Another fit, or a new image in the bundle, is drift that apply fixes.
+        code, output = self.wallpaper("verify", fit="fill")
+        self.assertEqual(code, 4, output)
+        self.assertIn("the fit is not fill", output)
+        (self.base / "bundle" / "MountainWorld.jpg").write_bytes(b"new jpeg")
+        self.assertEqual(self.wallpaper("apply")[0], 0)
+        self.assertEqual(image.read_bytes(), b"new jpeg")
+
+    def test_wallpaper_needs_activated_windows(self):
+        image = self.wallpaper_setup()
+        self.env["FAKE_UNACTIVATED"] = "1"
+        code, output = self.wallpaper("apply")
+        self.assertEqual(code, 4, output)
+        self.assertIn("activation is required", output)
+        self.assertFalse(image.exists() or (self.base / "ProgramData" / "spi").exists())
+
+    # -- Unison profiles ---------------------------------------------------------
+    def unison_profiles(self, mode):
+        return self.consumer("unison-profiles.ps1", f"-Mode {mode} -ConfigId unison.profiles -Source '{self.base / 'bundle'}'")
+
+    def test_unison_profiles_are_installed_and_leave_unisons_files_alone(self):
+        bundle = self.base / "bundle"
+        bundle.mkdir()
+        (bundle / "sync.prf").write_text("root = C:\\Sync\n")
+        (bundle / "sshconfig").write_text("Host talos\n")
+        unison = self.base / "UserProfile" / ".unison"
+        unison.mkdir()
+        (unison / "ar0123").write_text("unison archive")
+        code, output = self.unison_profiles("verify")
+        self.assertEqual(code, 4, output)
+        self.assertFalse((unison / "sync.prf").exists())
+        code, output = self.unison_profiles("apply")
+        self.assertEqual(code, 0, output)
+        self.assertEqual((unison / "sync.prf").read_text(), "root = C:\\Sync\n")
+        self.assertEqual((unison / "sshconfig").read_text(), "Host talos\n")
+        self.assertEqual((unison / "ar0123").read_text(), "unison archive")
+        self.assertEqual(self.unison_profiles("verify")[0], 0)
+        # A new bundle version refreshes an untouched copy without asking.
+        (bundle / "sync.prf").write_text("root = D:\\Sync\n")
+        self.assertEqual(self.unison_profiles("verify")[0], 4)
+        self.assertEqual(self.unison_profiles("apply")[0], 0)
+        self.assertEqual((unison / "sync.prf").read_text(), "root = D:\\Sync\n")
+
+    def test_unison_profiles_never_overwrite_local_edits_without_consent(self):
+        bundle = self.base / "bundle"
+        bundle.mkdir()
+        (bundle / "sync.prf").write_text("bundle\n")
+        (bundle / "unison.prf").write_text("other\n")
+        unison = self.base / "UserProfile" / ".unison"
+        unison.mkdir()
+        (unison / "sync.prf").write_text("edited here\n")
+        for mode in ("verify", "apply"):
+            code, output = self.unison_profiles(mode)
+            self.assertEqual(code, 5, output)
+            self.assertIn("sync.prf", output)
+        self.assertEqual((unison / "sync.prf").read_text(), "edited here\n")
+        self.assertFalse((unison / "unison.prf").exists())  # no partial update
+        code, output = self.unison_profiles("replace")
+        self.assertEqual(code, 0, output)
+        self.assertEqual((unison / "sync.prf").read_text(), "bundle\n")
+        backups = list((unison / "backup").iterdir())
+        self.assertEqual([path.read_text() for path in backups], ["edited here\n"])
 
     def test_execution_policy_verification_checks_user_and_effective_scopes(self):
         code, output = self.consumer("set-execution-policy.ps1", "-ConfigId windows.powershell-execution-policy -Mode verify", r"""
@@ -525,52 +932,156 @@ function Invoke-Elevated { @{ Code = 0; Message = 'applied' } }
             self.assertEqual(self.onedrive(mode)[0], 0)
         self.assertEqual(len(ran.read_text().splitlines()), 2)
 
-    def test_onedrive_never_deletes_files(self):
+    def folders(self, shell, legacy=None):
+        self.onedrive_state("shell", json.dumps(shell))
+        if legacy is not None:
+            self.onedrive_state("legacy", json.dumps(legacy))
+
+    def state(self, name):
+        return json.loads((self.base / "ProgramData" / name).read_text())
+
+    def test_onedrive_leftovers_are_archived_never_deleted(self):
         self.onedrive_state("user", r"C:\x\OneDriveSetup.exe /uninstall")
-        business = self.base / "UserProfile" / "OneDrive - Work"
-        for folder in (business, self.base / "UserProfile" / "OneDrive" / "sub"):
+        home = self.base / "UserProfile"
+        business = home / "OneDrive - Work"
+        for folder in (business, home / "OneDrive" / "sub"):
             folder.mkdir(parents=True)
         (business / "report.txt").write_text("keep")
-        for mode in ("apply", "verify"):
-            code, output = self.onedrive(mode)
-            self.assertEqual(code, 0, output)
-            self.assertIn("OneDrive - Work", output)
-        self.assertEqual((business / "report.txt").read_text(), "keep")
-        self.assertTrue((self.base / "UserProfile" / "OneDrive" / "sub").is_dir())
-
-    def test_onedrive_moves_redirected_user_folders_under_onedriveold(self):
-        self.onedrive_state("user", r"C:\x\OneDriveSetup.exe /uninstall")
-        source = self.base / "UserProfile" / "OneDrive" / "Documents"
-        source.mkdir(parents=True)
-        (source / "important.txt").write_text("keep")
-        self.onedrive_state("shell", r"%USERPROFILE%\OneDrive\Documents")
+        (home / "OneDrive" / "notes.txt").write_text("personal")
         code, output = self.onedrive("verify")
         self.assertEqual(code, 4, output)
-        self.assertIn("Documents", output)
-        self.assertFalse((self.base / "ProgramData" / "ran").exists())
+        self.assertIn("still holds files to archive in OneDriveOld", output)
         code, output = self.onedrive("apply")
         self.assertEqual(code, 0, output)
-        destination = self.base / "UserProfile" / "OneDriveOld" / "Documents"
-        self.assertEqual((destination / "important.txt").read_text(), "keep")
-        self.assertEqual((self.base / "ProgramData" / "shell").read_text(), str(destination))
-        self.assertFalse(source.exists())
+        archive = home / "OneDriveOld"
+        self.assertEqual((archive / "OneDrive - Work" / "report.txt").read_text(), "keep")
+        self.assertEqual((archive / "notes.txt").read_text(), "personal")
+        self.assertTrue((archive / "sub").is_dir())
+        self.assertFalse((home / "OneDrive").exists() or business.exists())
+        code, output = self.onedrive("verify")
+        self.assertEqual(code, 0, output)
+        self.assertIn("Archived files are in", output)
 
-    def test_onedrive_destination_conflict_stops_before_any_move_or_uninstall(self):
+    def test_onedrive_restores_user_folders_to_their_standard_places(self):
         self.onedrive_state("user", r"C:\x\OneDriveSetup.exe /uninstall")
-        source = self.base / "UserProfile" / "OneDrive" / "Documents"
-        source.mkdir(parents=True)
-        (source / "important.txt").write_text("source")
-        destination = self.base / "UserProfile" / "OneDriveOld" / "Documents"
-        destination.mkdir(parents=True)
-        (destination / "existing.txt").write_text("destination")
-        self.onedrive_state("shell", r"%USERPROFILE%\OneDrive\Documents")
+        home = self.base / "UserProfile"
+        old, synced = home / "OneDriveOld", home / "OneDrive"
+        (old / "Documents" / "WindowsPowerShell").mkdir(parents=True)
+        (old / "Documents" / "WindowsPowerShell" / "profile.ps1").write_text("profile")
+        (old / "Documents" / "desktop.ini").write_text("documents icon")
+        (synced / "Desktop").mkdir(parents=True)
+        (synced / "Desktop" / "app.lnk").write_text("shortcut")
+        (old / "Pictures" / "Camera Roll").mkdir(parents=True)
+        (old / "Pictures" / "Camera Roll" / "photo.jpg").write_text("photo")
+        (old / "Pictures" / "desktop.ini").write_text("onedrive icon")
+        (home / "Pictures" / "Camera Roll").mkdir(parents=True)
+        (home / "Pictures" / "Camera Roll" / "older.jpg").write_text("older")
+        (home / "Pictures" / "desktop.ini").write_text("standard icon")
+        documents = "%USERPROFILE%\\OneDriveOld\\Documents"
+        self.folders({
+            "Desktop": "%USERPROFILE%\\OneDrive\\Desktop", "Personal": documents,
+            "{F42EE2D3-909F-4907-8871-4C22FC0BF756}": documents,
+            "My Pictures": "%USERPROFILE%\\OneDriveOld\\Pictures",
+            "{AB5FB87B-7CE2-4F83-915D-550846C9537B}": "%USERPROFILE%\\OneDriveOld\\Pictures\\Camera Roll",
+            "My Video": "%USERPROFILE%\\Videos",
+        }, legacy={"Desktop": str(synced / "Desktop"), "My Video": str(home / "Videos")})
+        code, output = self.onedrive("verify")
+        self.assertEqual(code, 4, output)
+        for text in ("Desktop points to", "Documents points to", "Pictures points to", "Camera Roll points to"):
+            self.assertIn(text, output)
+        self.assertNotIn("Videos points to", output)
+        self.assertTrue((old / "Documents" / "WindowsPowerShell" / "profile.ps1").exists())  # verify moves nothing
         code, output = self.onedrive("apply")
-        self.assertEqual(code, 5, output)
-        self.assertIn("Destination already exists", output)
-        self.assertTrue((source / "important.txt").exists())
-        self.assertTrue((destination / "existing.txt").exists())
-        self.assertTrue((self.base / "ProgramData" / "user").exists())
-        self.assertFalse((self.base / "ProgramData" / "ran").exists())
+        self.assertEqual(code, 0, output)
+        self.assertIn("Sign out and back in", output)
+        self.assertEqual((home / "Documents" / "WindowsPowerShell" / "profile.ps1").read_text(), "profile")
+        self.assertEqual((home / "Documents" / "desktop.ini").read_text(), "documents icon")
+        self.assertEqual((home / "Desktop" / "app.lnk").read_text(), "shortcut")
+        self.assertEqual({p.name for p in (home / "Pictures" / "Camera Roll").iterdir()}, {"photo.jpg", "older.jpg"})
+        self.assertEqual((home / "Pictures" / "desktop.ini").read_text(), "standard icon")
+        self.assertFalse(old.exists() or synced.exists())
+        shell = self.state("shell")
+        self.assertEqual(shell["Desktop"], "%USERPROFILE%\\Desktop")
+        self.assertEqual(shell["Personal"], "%USERPROFILE%\\Documents")
+        self.assertEqual(shell["{F42EE2D3-909F-4907-8871-4C22FC0BF756}"], "%USERPROFILE%\\Documents")
+        self.assertEqual(shell["{AB5FB87B-7CE2-4F83-915D-550846C9537B}"], "%USERPROFILE%\\Pictures\\Camera Roll")
+        self.assertEqual(shell["My Video"], "%USERPROFILE%\\Videos")
+        self.assertEqual(self.state("legacy")["Desktop"], str(home / "Desktop"))
+        self.assertEqual(self.onedrive("verify")[0], 0)
+
+    def conflict(self, answers=None):
+        self.onedrive_state("user", r"C:\x\OneDriveSetup.exe /uninstall")
+        home = self.base / "UserProfile"
+        (home / "OneDrive" / "Desktop").mkdir(parents=True)
+        (home / "OneDrive" / "Desktop" / "same.txt").write_text("from onedrive")
+        (home / "OneDrive" / "Desktop" / "other.txt").write_text("other")
+        (home / "Desktop").mkdir()
+        (home / "Desktop" / "same.txt").write_text("already home")
+        self.folders({"Desktop": "%USERPROFILE%\\OneDrive\\Desktop"})
+        if answers is not None:
+            self.onedrive_state("answers", "\n".join(answers) + "\n")
+        return home
+
+    def test_onedrive_conflict_can_go_to_the_archive(self):
+        home = self.conflict(["", "m"])
+        code, output = self.onedrive("apply")
+        self.assertEqual(code, 0, output)
+        prompts = (self.base / "ProgramData" / "prompts").read_text()
+        self.assertEqual(prompts.count("press m to move the OneDrive copy to OneDriveOld"), 2)
+        self.assertEqual((home / "Desktop" / "same.txt").read_text(), "already home")
+        self.assertEqual((home / "Desktop" / "other.txt").read_text(), "other")
+        self.assertEqual((home / "OneDriveOld" / "Desktop" / "same.txt").read_text(), "from onedrive")
+        self.assertFalse((home / "OneDrive").exists())
+        self.assertEqual(self.state("shell")["Desktop"], "%USERPROFILE%\\Desktop")
+
+    def test_onedrive_conflict_already_in_the_archive_stays_there(self):
+        # As on winvm: the first design pointed Desktop at OneDriveOld\Desktop.
+        self.onedrive_state("user", r"C:\x\OneDriveSetup.exe /uninstall")
+        home = self.base / "UserProfile"
+        (home / "OneDriveOld" / "Desktop").mkdir(parents=True)
+        (home / "OneDriveOld" / "Desktop" / "same.txt").write_text("archived")
+        (home / "OneDriveOld" / "Desktop" / "app.lnk").write_text("shortcut")
+        (home / "Desktop").mkdir()
+        (home / "Desktop" / "same.txt").write_text("already home")
+        self.folders({"Desktop": "%USERPROFILE%\\OneDriveOld\\Desktop"})
+        self.onedrive_state("answers", "m\n")
+        code, output = self.onedrive("apply")
+        self.assertEqual(code, 0, output)
+        self.assertEqual((home / "Desktop" / "app.lnk").read_text(), "shortcut")
+        self.assertEqual((home / "OneDriveOld" / "Desktop" / "same.txt").read_text(), "archived")
+        self.assertEqual((home / "Desktop" / "same.txt").read_text(), "already home")
+        self.assertEqual(self.state("shell")["Desktop"], "%USERPROFILE%\\Desktop")
+        self.assertEqual(self.onedrive("verify")[0], 0)
+
+    def test_onedrive_conflict_resolved_by_hand_then_enter(self):
+        home = self.conflict(["resolve"])
+        code, output = self.onedrive("apply")
+        self.assertEqual(code, 0, output)
+        self.assertEqual((home / "Desktop" / "same.txt").read_text(), "from onedrive")
+        self.assertFalse((home / "OneDriveOld").exists())
+
+    def test_onedrive_conflict_without_a_terminal_changes_nothing_it_cannot_ask_about(self):
+        home = self.conflict()
+        code, output = self.onedrive("apply")
+        self.assertEqual(code, 4, output)
+        self.assertIn("conflicts need resolving at a terminal", output)
+        self.assertEqual((home / "OneDrive" / "Desktop" / "same.txt").read_text(), "from onedrive")
+        self.assertEqual((home / "Desktop" / "same.txt").read_text(), "already home")
+        self.assertEqual((home / "Desktop" / "other.txt").read_text(), "other")
+        # Still points at the old place, so the next run at a terminal asks again.
+        self.assertEqual(self.state("shell")["Desktop"], "%USERPROFILE%\\OneDrive\\Desktop")
+        self.assertFalse((home / "OneDriveOld").exists())
+
+    def test_onedrive_files_move_only_after_sync_stops(self):
+        self.onedrive_state("user", r"C:\x\other.exe /uninstall")  # an uninstall that is refused
+        home = self.base / "UserProfile"
+        (home / "OneDrive" / "Documents").mkdir(parents=True)
+        (home / "OneDrive" / "Documents" / "important.txt").write_text("keep")
+        self.folders({"Personal": "%USERPROFILE%\\OneDrive\\Documents"})
+        code, output = self.onedrive("apply")
+        self.assertEqual(code, 4, output)
+        self.assertTrue((home / "OneDrive" / "Documents" / "important.txt").exists())
+        self.assertFalse((home / "Documents").exists())
 
     def test_onedrive_uninstall_failures_are_reported(self):
         self.onedrive_state("user", r"C:\x\other.exe /uninstall")
@@ -625,6 +1136,17 @@ function Invoke-Elevated { @{ Code = 0; Message = 'applied' } }
             self.assertEqual(code, 4, output)
             self.assertIn("nested virtualization", output)
         self.assertFalse((self.base / "ProgramData" / "ran").exists())
+
+    def test_wsl_accepts_a_running_hypervisor_as_virtualization(self):
+        # Regression: on winvm, after the restart that activated Virtual Machine
+        # Platform, the processor flag read false and WSL was reported missing.
+        self.env["FAKE_VIRTUAL"] = "hypervisor"
+        for name in ("feature", "restarted"):
+            (self.base / "ProgramData" / name).write_text("1")
+        (self.base / "ProgramFiles" / "WSL").mkdir()
+        (self.base / "ProgramFiles" / "WSL" / "wsl.exe").write_text("")
+        code, output = self.wsl("verify")
+        self.assertEqual(code, 0, output)
 
     def test_wsl_elevated_step_installs_no_distribution(self):
         for exit_code, expected in (("0", 0), ("3010", 0), ("1", 1)):

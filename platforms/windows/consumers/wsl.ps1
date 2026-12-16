@@ -22,8 +22,16 @@ function Get-MissingPart {
 # This service exists only once the feature is active, which takes a restart.
 function Test-Active { [bool](Get-Service -Name vmcompute -ErrorAction SilentlyContinue) }
 
+# Once a hypervisor runs (for example after Virtual Machine Platform turns on),
+# Windows reports VirtualizationFirmwareEnabled as false: the hypervisor hides
+# the processor's virtualization features. A running hypervisor is proof enough.
+function Test-Virtualization {
+    if ((Get-CimInstance -ClassName Win32_ComputerSystem).HypervisorPresent) { return $true }
+    [bool]@(Get-CimInstance -ClassName Win32_Processor | Where-Object VirtualizationFirmwareEnabled)
+}
+
 $restart = 'Restart Windows, then run apply again.'
-if (-not @(Get-CimInstance -ClassName Win32_Processor | Where-Object VirtualizationFirmwareEnabled)) {
+if (-not (Test-Virtualization)) {
     Stop-Consumer 4 ('Unresolved: Windows reports no hardware virtualization, which WSL 2 needs. On a PC, turn it on in the ' +
         'firmware (BIOS/UEFI). In a virtual machine, turn on nested virtualization on its host while the machine is off.')
 }

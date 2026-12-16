@@ -108,7 +108,8 @@ unknown plan schemas and old profile application fields are rejected.
 
 Checks are directly selectable configurations with their own kinds and
 requirements: `onepassword-session`, `wireguard-path`,
-`filevault-unattended-boot`, `execution-policy`. Separate supported-readiness
+`filevault-unattended-boot` (`execution-policy` was removed on 2026-12-15;
+see `windows-target.md`). Separate supported-readiness
 and interactive-check lists are folded into `CONSUMERS`.
 
 Secret readers require `onepassword.session`, which requires

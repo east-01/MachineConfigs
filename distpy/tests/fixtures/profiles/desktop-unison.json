@@ -1,0 +1,25 @@
+{
+  "schema_version": 2,
+  "id": "desktop-unison",
+  "test_profile_for": [
+    "package.unison",
+    "unison.unattended",
+    "unison.wrapper"
+  ],
+  "identity": {
+    "hostname": "Ethan-Desktop",
+    "intended_dns_name": null,
+    "architecture": "x64",
+    "operating_system": "windows",
+    "enrollment_binding": null
+  },
+  "configuration_groups": ["unison"],
+  "configuration_includes": [],
+  "configuration_excludes": [],
+  "configuration_settings": {
+    "ssh.identity": {
+      "mode": "existing",
+      "source_path": "sshkeys/desktop"
+    }
+  }
+}

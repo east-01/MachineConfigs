@@ -19,14 +19,31 @@ their catalog shell loader. Selecting a loader alone writes an empty loader;
 deselected snippet files are retained but not sourced.
 
 On Windows, `identity.hostname` must match the computer name; baseline
-installations include `windows-base` (which removes OneDrive, disables Windows
-settings synchronization, and configures PowerShell execution policy).
-`winvm-lean` keeps the full VM profile's configurations while limiting direct
-package groups to core, development, and Windows essentials; packages required
-by retained configurations (such as Unison and WireGuard) remain selected.
+installations include `windows-base` (which puts a setup launcher on the desktop,
+removes OneDrive and listed apps, disables Windows settings synchronization, and
+configures PowerShell execution policy).
 A test profile uses `test_profile_for` (one ID or a list), selects only those
-IDs plus their requirements, and skips baseline groups. `mini` tests remote
-shutdown and terminal-tab identity; `desktop` tests terminal-tab identity.
+IDs plus their requirements, and skips baseline groups. Requirements still
+apply: a test profile that selects a PowerShell snippet also selects OneDrive
+removal and the execution policy through `shell.powershell-loader`.
+
+This folder holds the active machine profiles (2026-12-16):
+
+- `winvm`: the testing VM, with every Windows configuration except the hardware
+  apps it lists in `configuration_excludes` (renamed from `winvm-full`).
+- `desktop`: Ethan-Desktop, the physical workstation. It starts from `winvm`'s
+  setup plus the hardware apps installed there (Elgato, Streamlabs, G HUB,
+  SignalRGB, AMD Software), without NVIDIA Control Panel. App removal is off
+  (`remove` empty, `remove_dropped_packages` false) until the first run has been
+  reviewed.
+  OneDrive is removed there too, like on every Windows profile (operator
+  confirmed 2026-12-16, although a OneDrive account is set up on that PC).
+
+Earlier profiles (`mack`, `mini`, the old `desktop` test profile,
+`desktop-unison`, the original `winvm`, `winvm-lean` and `winvm-smb`) are kept
+for reference in `.archive/`; the builder and validator ignore that folder. Test
+copies live in `distpy/tests/fixtures/profiles/` (the old `desktop` test profile
+as `desktop-tabs`).
 See [Remote shutdown](../docs/specs/remote-shutdown.md) and
 [Terminal tab identity](../docs/specs/terminal-tab-identity.md).
 Enrollment binding remains intentionally unset pending an operator decision.

@@ -4,7 +4,9 @@
     "Ethan-Desktop": {
       "roots": {
         "scripts": "Z:\\Prog\\Scripts",
-        "machine-secrets": "Z:\\Documents\\MachineSecrets"
+        "machine-secrets": "Z:\\Documents\\MachineSecrets",
+        "documents": "Z:\\Documents",
+        "wallpapers": "Z:\\Pictures\\Wallpapers"
       }
     }
   }

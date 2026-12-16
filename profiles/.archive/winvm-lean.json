@@ -29,7 +29,8 @@
     "smb.storage",
     "ssh.authorized_keys",
     "ssh.config",
-    "ssh.remote-login"
+    "ssh.remote-login",
+    "unison.profiles"
   ],
   "configuration_excludes": [],
   "configuration_settings": {

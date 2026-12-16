@@ -4,11 +4,19 @@ Select individual `package.*` IDs or a group below. Packages have no profile ove
 
 **Manual** means follow the installer link in the catalog. **APT** checks for an installed package; install it manually if missing. **Store** uses WinGet's Microsoft Store source. **—** means there is no catalog route for that OS. See [app pinning](desktop-and-system.md#app-pins) for launch targets.
 
+## Chat, music and AI assistants
+
+| Configuration ID | Windows | macOS | Linux |
+|---|---|---|---|
+| `package.chatgpt-classic` | Store | — | — |
+| `package.discord` | WinGet | — | — |
+| `package.opencode` | WinGet (desktop app) | — | — |
+| `package.spotify` | Store | — | — |
+
 ## Productivity and networking
 
 | Configuration ID | Windows | macOS | Linux |
 |---|---|---|---|
-| `package.chrome` | WinGet | Homebrew | Manual |
 | `package.firefox` | WinGet | Homebrew | Manual |
 | `package.obsidian` | WinGet | Homebrew | Manual |
 | `package.onepassword` | WinGet | Homebrew | Manual |
@@ -31,10 +39,8 @@ See [access and networking](access-and-networking.md) and [file sync](file-sync.
 | `package.docker-desktop` | WinGet | Homebrew | Manual |
 | `package.dotnet-sdk-8` | WinGet | Manual | Manual |
 | `package.git` | WinGet | Homebrew | APT |
-| `package.graphviz` | WinGet | Homebrew | APT |
 | `package.helm` | WinGet | Homebrew | Homebrew |
 | `package.java-17` | WinGet | Manual | APT |
-| `package.minikube` | WinGet | Homebrew | Homebrew |
 | `package.node-24` | WinGet | Homebrew | Homebrew |
 | `package.python-3.13` | WinGet | Homebrew | Homebrew |
 | `package.strawberry-perl` | WinGet | — | — |
@@ -49,13 +55,11 @@ See [access and networking](access-and-networking.md) and [file sync](file-sync.
 | Configuration ID | Windows | macOS | Linux |
 |---|---|---|---|
 | `package.anycubicslicernext` | Chocolatey | Manual | Manual |
-| `package.arduino-ide` | WinGet | Manual | Manual |
 | `package.audacity` | WinGet | Homebrew | APT |
 | `package.blender` | WinGet | Homebrew | APT |
 | `package.creality-print` | WinGet | Manual | — |
 | `package.freecad` | WinGet | Homebrew | Manual |
 | `package.miktex` | WinGet | Manual | Manual |
-| `package.orcaslicer` | WinGet | Manual | Manual |
 | `package.unity-hub` | WinGet | Manual | Manual |
 
 ## Gaming
@@ -75,14 +79,10 @@ See [access and networking](access-and-networking.md) and [file sync](file-sync.
 | Configuration ID | Windows | macOS | Linux |
 |---|---|---|---|
 | `package.amd-software` | Manual | — | Manual |
-| `package.armoury-crate` | Manual | — | — |
-| `package.corsair-icue` | WinGet | Manual | — |
 | `package.elgato-4k-capture-utility` | WinGet | — | — |
 | `package.elgato-stream-deck` | WinGet | Manual | — |
 | `package.logitech-ghub` | WinGet | Manual | — |
-| `package.logitech-options-plus` | WinGet | Manual | — |
 | `package.nvidia-control-panel` | Store | — | — |
-| `package.nzxt-cam` | WinGet | — | — |
 | `package.signalrgb` | WinGet | — | Manual |
 | `package.streamlabs` | WinGet | Manual | — |
 
@@ -92,18 +92,21 @@ Expanded groups are separate selections; select the base group too if you want b
 
 | Group | Includes |
 |---|---|
+| `ai-assistants` | ChatGPT Classic and OpenCode |
+| `chat-media` | Discord and Spotify |
 | `core` | 1Password, its CLI, and Firefox |
 | `core-expanded` | Obsidian |
 | `dev` | Git, VS Code, Node.js 24, Python 3.13, and uv |
-| `dev-expanded` | AWS CLI, Docker Desktop, Helm, CMake, Graphviz, Java 17, and .NET SDK 8 |
-| `win-dev` | Visual Studio Build Tools, WSL Ubuntu, Arduino IDE, Unity Hub, MiKTeX, and Strawberry Perl |
+| `dev-expanded` | AWS CLI, Docker Desktop, Helm, CMake, Java 17, and .NET SDK 8 |
+| `win-dev` | Visual Studio Build Tools, WSL Ubuntu, Unity Hub, MiKTeX, and Strawberry Perl |
 | `win-essentials` | Chocolatey |
 | `win-utils` | Logitech G HUB, SignalRGB, AMD Software, and NVIDIA Control Panel |
-| `3d-printing` | Creality Print, OrcaSlicer, and Anycubic Slicer Next |
+| `3d-printing` | Creality Print and Anycubic Slicer Next |
 | `engineering-cad` | FreeCAD, Blender, and Audacity |
 | `gaming` | Steam and Epic Games Launcher |
 | `gaming-expanded` | Prism Launcher, Roblox, and Wizard101 |
-| `homelab-administration` | AWS CLI, Helm, Minikube, WireGuard, and Wireshark |
-| `kubernetes-infrastructure` | Helm, Minikube, and AWS CLI |
+| `game-clients` | Steam, Epic Games Launcher, Minecraft Launcher, Ubisoft Connect, Prism Launcher, Roblox, and Wizard101 |
+| `homelab-administration` | AWS CLI, Helm, WireGuard, and Wireshark |
+| `kubernetes-infrastructure` | Helm and AWS CLI |
 | `remote-access` | RustDesk and WireGuard |
 | `streaming-recording` | Streamlabs, Elgato Stream Deck, and Elgato 4K Capture Utility |

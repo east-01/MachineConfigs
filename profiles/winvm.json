@@ -10,19 +10,86 @@
     "operating_system": "windows",
     "enrollment_binding": null
   },
-  "configuration_groups": ["core", "dev", "dev-expanded", "win-dev", "remote-access", "homelab-administration", "kubernetes-infrastructure", "wireguard", "windows-base", "windows-powershell-full-profile"],
-  "configuration_includes": ["desktop.pinned-apps", "desktop.system-theme", "desktop.taskbar-settings", "smb.storage", "ssh.authorized_keys", "power.always-on", "ssh.config", "ssh.remote-login"],
-  "configuration_excludes": [],
+  "configuration_groups": [
+    "3d-printing",
+    "ai-assistants",
+    "chat-media",
+    "core",
+    "core-expanded",
+    "dev",
+    "dev-expanded",
+    "engineering-cad",
+    "game-clients",
+    "homelab-administration",
+    "kubernetes-infrastructure",
+    "remote-access",
+    "streaming-recording",
+    "unison",
+    "win-dev",
+    "win-essentials",
+    "win-utils",
+    "windows-base",
+    "windows-desktop-experience",
+    "windows-powershell-full-profile",
+    "windows-powershell-workstation",
+    "wireguard"
+  ],
+  "configuration_includes": [
+    "power.always-on",
+    "power.remote-shutdown",
+    "smb.storage",
+    "unison.profiles"
+  ],
+  "configuration_excludes": [
+    "os.system-settings",
+    "package.amd-software",
+    "package.elgato-4k-capture-utility",
+    "package.elgato-stream-deck",
+    "package.logitech-ghub",
+    "package.nvidia-control-panel",
+    "package.signalrgb",
+    "package.streamlabs"
+  ],
   "configuration_settings": {
-    "desktop.pinned-apps": {
-      "taskbar": ["os.file-explorer", "package.firefox", "package.vscode", "os.terminal", "package.onepassword", "package.rustdesk"],
-      "start_menu": ["package.firefox", "package.vscode", "os.terminal", "package.onepassword", "package.rustdesk", "os.file-explorer", "os.system-settings"]
+    "desktop.wallpaper": {"image": "MountainWorld.jpg", "fit": "fit"},
+    "desktop.explorer-pins": {
+      "folders": ["C:\\", "%USERPROFILE%\\Desktop", "%USERPROFILE%\\Downloads", "%USERPROFILE%", "C:\\Sync", "Z:\\"]
     },
-    "wireguard.talos-tunnel": {"allowed_ips": ["10.8.0.0/24", "10.13.0.0/24"]},
+    "windows.clear-apps": {
+      "remove": [
+        "winget:Microsoft.365Copilot",
+        "winget:Microsoft.Outlook",
+        "winget:Microsoft.Teams",
+        "winget:Graphviz.Graphviz"
+      ],
+      "remove_dropped_packages": true
+    },
+    "unison.unattended": {
+      "hub": "talos"
+    },
+    "ssh.identity": {
+      "mode": "import",
+      "source_path": "sshkeys/winvm",
+      "comment": "mulle@winvm"
+    },
     "network.private-connection": {
       "trusted_networks": [
         {"profile_name": "TalosVPN", "interface_alias": "TalosVPN", "ipv4_subnet": "10.8.0.0/24"}
       ]
-    }
+    },
+    "desktop.pinned-apps": {
+      "taskbar": [
+        "os.file-explorer", "package.spotify", "package.firefox", "package.steam", "package.discord", "os.terminal",
+        "package.vscode", "package.obsidian", "package.chatgpt-classic", "package.opencode",
+        "package.onepassword"
+      ],
+      "start_menu": [
+        "package.firefox", "os.file-explorer", "package.discord", "package.spotify", "package.vscode", "os.terminal",
+        "os.windows-powershell", "package.chatgpt-classic", "package.opencode", "package.epic-games-launcher",
+        "package.prism-launcher", "package.unity-hub", "os.remote-desktop", "package.obsidian",
+        "package.anycubicslicernext", "package.creality-print"
+      ]
+    },
+    "wireguard.talos-tunnel": {"allowed_ips": ["10.8.0.0/24", "10.13.0.0/24"]}
   }
 }

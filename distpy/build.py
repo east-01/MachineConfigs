@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import copy
+import fnmatch
 import heapq
 import ipaddress
 import json
@@ -192,7 +193,25 @@ OVERRIDABLE_SETTINGS: dict[str, set[str]] = {
     "power-settings": {"settings"},
     "pinned-apps": {"taskbar", "start_menu"},
     "remote-shutdown": {"allowed_from"},
+    "clear-apps": {"remove", "remove_dropped_packages"},
+    "explorer-pins": {"folders"},
+    "desktop-wallpaper": {"image", "fit"},
 }
+# windows.clear-apps never removes these, whether listed in `remove` or dropped
+# from the profile: winget itself, shared runtimes other apps depend on, WSL,
+# Windows Terminal and the Python the runner needs. Patterns ignore case; `*`
+# matches any text. See docs/specs/clear-apps.md.
+PROTECTED_REMOVALS = {
+    "winget": (
+        "Microsoft.AppInstaller", "Microsoft.VCLibs*", "Microsoft.VCRedist*", "Microsoft.UI.Xaml*",
+        "Microsoft.WindowsAppRuntime*", "Microsoft.DotNet.*Runtime*", "Microsoft.WSL",
+        "Microsoft.WindowsTerminal", "Microsoft.EdgeWebView2Runtime", "Microsoft.GameInput",
+        "Python.Launcher", "Python.Python.*",
+    ),
+    "chocolatey": ("chocolatey", "chocolatey-*"),
+}
+REMOVABLE_PROVIDERS = ("winget", "winget-msstore", "chocolatey")
+WINGET_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9.+_-]*")
 # Package providers are valid only on the operating systems listed here.
 PACKAGE_PROVIDERS = {
     "macos": {"homebrew-formula", "homebrew-cask", "manual"},
@@ -207,7 +226,9 @@ PIN_SURFACES = {"macos": ("taskbar",), "windows": ("taskbar", "start_menu")}
 # Launch target formats on package and os-app OS blocks.
 LAUNCH_TARGET_PATTERNS = {
     "macos": re.compile(r"app@/(?:[^/\x00-\x1f]+/)*[^/\x00-\x1f]+\.app"),
-    "windows": re.compile(r"aumid@[^\x00-\x20]+|link@(?:%[A-Za-z]+%|[A-Za-z]:)\\[^\x00-\x1f]+\.lnk"),
+    # Start menu IDs may contain spaces (for example "...\\Epic Games\\..."); pins
+    # reach the target base64-encoded, so only control characters are refused.
+    "windows": re.compile(r"aumid@\S(?:[^\x00-\x1f]*\S)?|link@(?:%[A-Za-z]+%|[A-Za-z]:)\\[^\x00-\x1f]+\.lnk"),
 }
 # A configuration's `common:` block holds OS-independent settings only.
 COMMON_FORBIDDEN_KEYS = {"kind", "requires", "source"}
@@ -249,7 +270,11 @@ CONSUMERS: dict[tuple[str, str], dict] = {
     ("windows", "power-settings"): {"interactive": True, "elevation": "uac-per-operation"},
     ("windows", "wireguard-endpoint-switch"): {"interactive": True, "elevation": "uac-per-operation"},
     ("windows", "pinned-apps"): {"interactive": True, "elevation": "uac-per-operation"},
-    ("windows", "strip-onedrive"): {"interactive": True, "elevation": "uac-per-operation"},
+    ("windows", "clear-apps"): {"interactive": True, "elevation": "uac-per-operation"},
+    ("windows", "setup-launcher"): {},
+    ("windows", "explorer-pins"): {},
+    ("windows", "unison-profiles"): {"replace_on_drift": True, "refresh_on_apply": True},
+    ("windows", "desktop-wallpaper"): {},
     ("windows", "disable-settings-sync"): {"interactive": True, "elevation": "uac-per-operation"},
     ("windows", "set-execution-policy"): {},
     ("windows", "wsl"): {"interactive": True, "elevation": "uac-per-operation"},
@@ -267,7 +292,6 @@ for _platform in ("macos", "windows"):
             "live_testable": _kind == "onepassword-session",
         }
 CONSUMERS[("macos", "filevault-unattended-boot")] = {"section": "Readiness checks"}
-CONSUMERS[("windows", "execution-policy")] = {"section": "Readiness checks"}
 for _platform, _shells in {
     "macos": ("bash", "zsh"), "linux": ("bash",), "windows": ("powershell",),
 }.items():
@@ -732,8 +756,20 @@ def consumer_args(platform: str, config_id: str, spec: dict, config_defs: dict[s
         _require_text(source, ("vault", "item", "field"),
                       f"Configuration '{config_id}' has an incomplete 1Password source.")
         return [account, ",".join(allowed_from), source["vault"], source["item"], source["field"]]
-    if kind in {"remote-login", "strip-onedrive", "disable-settings-sync", "set-execution-policy", "wsl"}:
+    if kind in {"remote-login", "disable-settings-sync", "set-execution-policy", "wsl"}:
         return []
+    if kind == "clear-apps":
+        # finish_clear_apps sets its arguments once every package node is known.
+        return []
+    if kind == "setup-launcher":
+        # build_execution_plan adds the profile ID, which only the plan knows.
+        return []
+    if kind == "explorer-pins":
+        return [json.dumps(explorer_pin_folders(config_id, spec), separators=(",", ":"))]
+    if kind == "unison-profiles":
+        return [sources.bundle_path(source)]
+    if kind == "desktop-wallpaper":
+        return [sources.bundle_path(wallpaper_source(config_id, spec)), spec.get("fit", "fill")]
     if kind == "pinned-apps":
         return pinned_apps_args(platform, config_id, spec, config_defs)
     if kind == "power-settings":
@@ -855,7 +891,7 @@ def readiness_args(check_id: str, spec: dict, platform: str = "macos",
         ):
             raise ValueError(f"Readiness check '{check_id}' has an invalid WireGuard path definition.")
         return [tunnel_name, target["host"], str(target["tcp_port"]), str(max_age)]
-    if check in ("onepassword-session", "filevault-unattended-boot", "execution-policy"):
+    if check in ("onepassword-session", "filevault-unattended-boot"):
         return []
     raise ValueError(f"Readiness check '{check_id}' has unknown check type '{check}'.")
 
@@ -961,6 +997,18 @@ def build_execution_plan(
                 if other["kind"] == snippet_kind and config_id in other["depends_on"]
             ] + path_members, key=lambda member: (member["order"], member["id"]))
 
+    for node in nodes.values():
+        if node["kind"] == "clear-apps" and node["supported"]:
+            finish_clear_apps(node, config_defs[node["id"]][platform], nodes)
+        if node["kind"] == "explorer-pins" and node["supported"]:
+            node["depends_on"] = list(dict.fromkeys(node["depends_on"] + explorer_pin_edges(
+                explorer_pin_folders(node["id"], config_defs[node["id"]][platform]), nodes, config_defs, platform)))
+        if node["kind"] == "setup-launcher" and node["supported"]:
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", profile_id):
+                raise ValueError("Profile ID contains unsupported characters.")
+            node["args"] = [profile_id]
+            node["detail"] = f"desktop launcher for profile {profile_id}"
+
     order = topological_order(nodes)
     return {
         "schema_version": EXECUTION_PLAN_SCHEMA_VERSION,
@@ -968,6 +1016,101 @@ def build_execution_plan(
         "platform": platform,
         "nodes": [nodes[identifier] for identifier in order],
     }
+
+
+# An absolute Windows folder: a drive (C:\ or C:\Users), a UNC share, or a path
+# that starts with an environment variable such as %USERPROFILE%.
+EXPLORER_FOLDER = re.compile(r"(?:[A-Za-z]:\\|\\\\[^\\/:*?\"<>|]+\\[^\\/:*?\"<>|]+|%[A-Za-z0-9_()]+%)"
+                             r"(?:[^/:*?\"<>|\x00-\x1f]*)")
+
+
+def explorer_pin_folders(config_id: str, spec: dict) -> list[str]:
+    """The profile's ordered Quick access folders, validated."""
+    folders = spec.get("folders")
+    if not isinstance(folders, list) or not folders:
+        raise ValueError(f"Configuration '{config_id}' needs a folders list in the profile's configuration_settings.")
+    seen = set()
+    for folder in folders:
+        if not isinstance(folder, str) or not EXPLORER_FOLDER.fullmatch(folder) or ".." in folder.split("\\"):
+            raise ValueError(f"Configuration '{config_id}' folder {folder!r} must be an absolute Windows path "
+                             "(C:\\..., \\\\server\\share or %VARIABLE%\\...).")
+        key = folder.rstrip("\\").lower() or folder.lower()
+        if key in seen:
+            raise ValueError(f"Configuration '{config_id}' lists {folder!r} twice.")
+        seen.add(key)
+    return folders
+
+
+def explorer_pin_edges(folders: list[str], nodes: dict[str, dict], config_defs: dict[str, dict],
+                       platform: str) -> list[str]:
+    """A pinned drive letter that a selected share mapping provides waits for that mapping."""
+    letters = {folder[0].upper() for folder in folders if re.match(r"[A-Za-z]:\\", folder)}
+    return [identifier for identifier, node in nodes.items() if node["kind"] == "smb-share-mount"
+            and str(config_defs[identifier][platform].get("drive_letter", "")).upper() in letters]
+
+
+WALLPAPER_FITS = ("fill", "fit", "stretch", "center", "tile", "span")
+WALLPAPER_TYPES = (".jpg", ".jpeg", ".png", ".bmp")
+
+
+def wallpaper_source(config_id: str, spec: dict) -> dict:
+    """The one wallpaper file the profile names, under the catalog's source root."""
+    image, root, fit = spec.get("image"), spec.get("root"), spec.get("fit", "fill")
+    if not isinstance(image, str) or not image:
+        raise ValueError(f"Configuration '{config_id}' needs an image in the profile's configuration_settings "
+                         f"(a path under the '{root}' source root).")
+    if not image.lower().endswith(WALLPAPER_TYPES):
+        raise ValueError(f"Configuration '{config_id}' image must be one of: {', '.join(WALLPAPER_TYPES)}.")
+    if fit not in WALLPAPER_FITS:
+        raise ValueError(f"Configuration '{config_id}' fit must be one of: {', '.join(WALLPAPER_FITS)}.")
+    source = {"type": "external-file", "root": root, "path": image}
+    sources.validate_source(source)
+    return source
+
+
+def protected_removal(provider: str, package: str) -> bool:
+    family = "winget" if provider.startswith("winget") else provider
+    return any(fnmatch.fnmatchcase(package.lower(), pattern.lower())
+               for pattern in PROTECTED_REMOVALS.get(family, ()))
+
+
+def finish_clear_apps(node: dict, spec: dict, nodes: dict[str, dict]) -> None:
+    """Validate the removal settings against the whole plan and record what it keeps."""
+    config_id = node["id"]
+    remove, dropped = spec.get("remove", []), spec.get("remove_dropped_packages", False)
+    if not isinstance(remove, list) or not all(isinstance(item, str) for item in remove):
+        raise ValueError(f"'{config_id}' remove must be a list of provider:package IDs.")
+    if not isinstance(dropped, bool):
+        raise ValueError(f"'{config_id}' remove_dropped_packages must be true or false.")
+    keep = sorted({f"{other['provider']}:{other['package']}" for other in nodes.values()
+                   if other["kind"] == "package" and other.get("provider") in REMOVABLE_PROVIDERS
+                   and other.get("package")}, key=str.lower)
+    kept = {item.lower() for item in keep}
+    chocolatey_kept = {item.split(":", 1)[1].lower() for item in keep if item.startswith("chocolatey:")}
+    entries, seen = [], set()
+    for item in remove:
+        provider, _, package = item.partition(":")
+        if provider not in REMOVABLE_PROVIDERS or not WINGET_ID.fullmatch(package):
+            raise ValueError(f"'{config_id}' remove entry '{item}' must be winget:, winget-msstore: or "
+                             "chocolatey: followed by an exact package ID.")
+        if item.lower() in seen:
+            raise ValueError(f"'{config_id}' lists '{item}' twice in remove.")
+        seen.add(item.lower())
+        if protected_removal(provider, package):
+            raise ValueError(f"'{config_id}' may not remove '{item}': Windows or other apps depend on it.")
+        if item.lower() in kept:
+            raise ValueError(f"'{config_id}' may not remove '{item}': the profile also installs it.")
+        base = package.lower().rsplit(".", 1)
+        if provider == "chocolatey" and len(base) == 2 and base[1] in {"install", "portable"} \
+                and base[0] in chocolatey_kept:
+            raise ValueError(f"'{config_id}' may not remove '{item}': the selected Chocolatey package "
+                             f"'{package.rsplit('.', 1)[0]}' depends on it.")
+        entries.append({"provider": provider, "package": package})
+    protected = {family: list(patterns) for family, patterns in PROTECTED_REMOVALS.items()}
+    node["args"] = [json.dumps({"remove": entries, "remove_dropped_packages": dropped, "keep": keep,
+                                "protected": protected}, separators=(",", ":"))]
+    node["detail"] = "OneDrive" + "".join(f", {item}" for item in remove) + (
+        ", packages dropped from the profile" if dropped else "")
 
 
 def write_execution_plan(payload: Path, plan: dict) -> Path:
@@ -1201,6 +1344,8 @@ def safe_copy_selected_config(
     platform_spec = definition.get(platform)
     if not isinstance(platform_spec, dict):
         raise ValueError(f"Configuration '{config_id}' has no definition for {platform}.")
+    if platform_spec.get("kind") == "desktop-wallpaper":
+        return sources.copy_source(ROOT, wallpaper_source(config_id, platform_spec), payload)
     source_value = platform_spec.get("source")
     if source_value is None and "source" not in platform_spec:
         return []
@@ -1228,6 +1373,8 @@ def external_provenance(config_ids: list[str], definitions: dict, platform: str,
     for config_id in config_ids:
         spec = definitions[config_id].get(platform, {})
         selected_sources = [spec.get("source")]
+        if spec.get("kind") == "desktop-wallpaper" and spec.get("image"):
+            selected_sources = [wallpaper_source(config_id, spec)]
         if spec.get("kind") == "ssh-identity":
             if spec.get("mode", "existing") == "generate":
                 continue

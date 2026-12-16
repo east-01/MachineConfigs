@@ -1160,6 +1160,27 @@ class OnePasswordOverSshTests(unittest.TestCase):
         self.assertEqual(result.status, CONVERGED)
         self.assertEqual(self.adapter._op_env, {"OP_SESSION_abc123": TOKEN})
 
+    def test_failed_sign_in_can_be_tried_again(self):
+        retry = patch.object(type(self.adapter), "_retry_sign_in", return_value=True)
+        # A mistyped password, then the right one.
+        outcomes = iter([(1, ""), (0, SESSION_LINE)])
+        self.op.interactive_capture_stdout = lambda argv, env=None: (self.op.calls.append((argv, env)), next(outcomes))[1]
+        with retry:
+            result = self.run_patched(self.adapter.apply_readiness, {"kind": "onepassword-session"})
+        self.assertEqual(result.status, CONVERGED)
+        self.assertEqual(self.op.commands().count(["signin"]), 2)
+        self.assertEqual(self.adapter._op_env, {"OP_SESSION_abc123": TOKEN})
+
+    def test_sign_in_stops_after_three_attempts_or_when_declined(self):
+        from runner.onepassword import SIGNIN_ATTEMPTS
+        for answer, attempts in ((True, SIGNIN_ATTEMPTS), (False, 1)):
+            with self.subTest(answer=answer):
+                self.op = FakeOp(signin_output="", signin_code=1)
+                with patch.object(type(self.adapter), "_retry_sign_in", return_value=answer):
+                    result = self.run_patched(self.adapter.apply_readiness, {"kind": "onepassword-session"})
+                self.assertEqual(result.detail, "1Password sign-in was not completed")
+                self.assertEqual(self.op.commands().count(["signin"]), attempts)
+
     def test_manual_apply_rejects_malformed_output_without_echoing_it(self):
         for output, code in (("", 0), ("export OP_SESSION_abc123=unquoted\n", 0),
                              (SESSION_LINE + SESSION_LINE.replace("abc123", "def456"), 0),

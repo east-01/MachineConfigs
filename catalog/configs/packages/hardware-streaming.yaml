@@ -3,11 +3,6 @@ configurations:
   package.amd-software:
     windows: {kind: package, provider: manual, url: 'https://www.amd.com/en/support/download/drivers.html'}
     linux: {kind: package, provider: manual, url: 'https://www.amd.com/en/support/download/linux-drivers.html'}
-  package.armoury-crate:
-    windows: {kind: package, provider: manual, url: 'https://www.asus.com/supportonly/Armoury%20Crate/HelpDesk_Download'}
-  package.corsair-icue:
-    windows: {kind: package, provider: winget, package: Corsair.iCUE.5}
-    macos: {kind: package, provider: manual, url: 'https://www.corsair.com/s/downloads'}
   package.elgato-4k-capture-utility:
     windows: {kind: package, provider: winget, package: Elgato.4KCaptureUtility}
   package.elgato-stream-deck:
@@ -16,13 +11,8 @@ configurations:
   package.logitech-ghub:
     windows: {kind: package, provider: winget, package: Logitech.GHUB}
     macos: {kind: package, provider: manual, url: 'https://www.logitechg.com/en-us/software/ghub'}
-  package.logitech-options-plus:
-    windows: {kind: package, provider: winget, package: Logitech.OptionsPlus}
-    macos: {kind: package, provider: manual, url: 'https://www.logitech.com/software/logi-options-plus.html'}
   package.nvidia-control-panel:
     windows: {kind: package, provider: winget-msstore, package: 9NF8H0H7WMLT}
-  package.nzxt-cam:
-    windows: {kind: package, provider: winget, package: NZXT.CAM}
   package.signalrgb:
     windows: {kind: package, provider: winget, package: WhirlwindFX.SignalRgb}
     linux: {kind: package, provider: manual, url: 'https://signalrgb.com/download/'}

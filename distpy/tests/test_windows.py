@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "platforms" / "shar
 import build  # noqa: E402
 from build import ROOT  # noqa: E402
 from runner import engine, process  # noqa: E402
-from runner.model import CONVERGED, FAILED, MISSING, SKIPPED, WARNING, Result  # noqa: E402
+from runner.model import CONVERGED, FAILED, MISSING, SKIPPED, Result  # noqa: E402
 from runner.onepassword import WINDOWS_SESSION_LINE  # noqa: E402
 from runner.providers import (  # noqa: E402
     ChocolateyProvider, WingetProvider, program_files, run_verification, verification_argv,
@@ -35,8 +35,15 @@ def winvm_plan():
     return profile_plan("winvm")
 
 
+# Archived machine profiles kept as test fixtures (see fixtures/README.md).
+FIXTURE_PROFILES = Path(__file__).resolve().parent / "fixtures" / "profiles"
+
+
 def profile_plan(name, **changes):
-    profile = json.loads((ROOT / "profiles" / f"{name}.json").read_text(encoding="utf-8"))
+    path = ROOT / "profiles" / f"{name}.json"
+    if not path.is_file():
+        path = FIXTURE_PROFILES / f"{name}.json"
+    profile = json.loads(path.read_text(encoding="utf-8"))
     profile.update(changes)
     config_ids, configs, config_sources = (
         build.resolve_machine_selections_with_sources(profile))
@@ -49,7 +56,7 @@ class PlanTests(unittest.TestCase):
         nodes = profile_plan("mini")["nodes"]
         self.assertEqual({n["id"] for n in nodes}, {
             "package.onepassword", "package.onepassword-cli", "onepassword.session",
-            "powershell.execution-policy", "shell.powershell-loader",
+            "windows.powershell-execution-policy", "windows.clear-apps", "shell.powershell-loader",
             "powershell.terminal-tab-identity-table", "powershell.terminal-tab-identity",
             "ssh.remote-login", "power.remote-shutdown"})
         snippets = next(n for n in nodes if n["kind"] == "powershell-profile-loader")
@@ -62,9 +69,9 @@ class PlanTests(unittest.TestCase):
                                         "remote_shutdown", "public_key"])
 
     def test_desktop_installs_only_the_terminal_tab_identity_snippets(self):
-        nodes = profile_plan("desktop")["nodes"]
+        nodes = profile_plan("desktop-tabs")["nodes"]
         self.assertEqual({n["id"] for n in nodes}, {
-            "powershell.execution-policy", "shell.powershell-loader",
+            "windows.powershell-execution-policy", "windows.clear-apps", "shell.powershell-loader",
             "powershell.terminal-tab-identity-table", "powershell.terminal-tab-identity"})
         loader = next(n for n in nodes if n["kind"] == "powershell-profile-loader")
         self.assertEqual([m["id"] for m in loader["members"]], [
@@ -88,19 +95,26 @@ class PlanTests(unittest.TestCase):
     def test_every_winvm_item_is_supported_and_covers_mack(self):
         nodes = winvm_plan()["nodes"]
         self.assertEqual([n["id"] for n in nodes if n.get("supported") is False], [])
-        mack = json.loads((ROOT / "profiles/mack.json").read_text(encoding="utf-8"))
+        mack = json.loads((FIXTURE_PROFILES / "mack.json").read_text(encoding="utf-8"))
         mack_configs, *_ = build.resolve_machine_selections_with_sources(mack)
         # Bash and Zsh snippets are the only Mack items without a Windows form.
         missing = set(mack_configs) - {n["name"] for n in nodes} - {
             "bash.example", "zsh.example", "shell.bash-loader", "shell.zsh-loader",
-            "filevault.unattended-boot", "package.wireguard-tools", "package.xcode"}
+            "filevault.unattended-boot", "package.wireguard-tools", "package.xcode",
+            # Not pinned on winvm since 2026-12-16, so winvm excludes it.
+            "os.system-settings"}
         self.assertEqual(missing, set())
 
     def test_every_winvm_app_has_a_check_the_runner_accepts(self):
         # A cataloged command outside the allowlist silently means "verify manually".
         unchecked = [node["name"] for node in winvm_plan()["nodes"] if node["kind"] == "package"
                      and not program_files(node.get("verify")) and not verification_argv(node.get("verify"))[0]]
-        self.assertLessEqual(set(unchecked), {"package.wsl-ubuntu"})
+        # Checked by hand, each for a reason: Unity Hub (winget reported it installed with no
+        # files on winvm, 2026-12-16); Store/MSIX apps, whose files users can't list
+        # (Spotify, ChatGPT Classic, Claude, Minecraft Launcher); a manual download (Wizard101).
+        self.assertLessEqual(set(unchecked), {
+            "package.wsl-ubuntu", "package.unity-hub", "package.spotify", "package.chatgpt-classic",
+            "package.minecraft-launcher", "package.wizard101"})
 
     def test_apps_bring_the_configurations_they_need(self):
         profile = {"identity": {"operating_system": "windows"}, "configuration_includes": ["package.docker-desktop"]}
@@ -126,10 +140,13 @@ class PlanTests(unittest.TestCase):
                 {"identity": {"operating_system": "windows"}, "configuration_includes": ["package.a"]})
         self.assertEqual(set(config_ids), {"package.a", "package.b", "test.c"})
 
-    def test_onedrive_removal_has_no_prerequisites(self):
-        node = next(n for n in winvm_plan()["nodes"] if n.get("kind") == "strip-onedrive")
-        self.assertEqual((node["depends_on"], node["args"]), ([], []))
+    def test_clear_apps_has_no_prerequisites(self):
+        node = next(n for n in profile_plan("desktop")["nodes"] if n.get("kind") == "clear-apps")
+        self.assertEqual(node["depends_on"], [])
         self.assertEqual((node["interactive"], node["elevation"]), (True, "uac-per-operation"))
+        settings = json.loads(node["args"][0])
+        self.assertEqual((settings["remove"], settings["remove_dropped_packages"]), ([], False))
+        self.assertIn("winget:Git.Git", settings["keep"])
 
     def test_chocolatey_packages_bring_their_manager(self):
         profile = {"identity": {"operating_system": "windows"}, "configuration_includes": ["package.rustdesk"]}
@@ -198,6 +215,29 @@ class ProviderTests(unittest.TestCase):
                 self.assertEqual(result.status, status)
                 self.assertIn(text, result.detail)
 
+    def test_winget_uninstall_by_exact_id(self):
+        for code, status, detail in ((0, CONVERGED, "removed"), (0x8A150014, CONVERGED, "not installed"),
+                                     (0x8A150109, CONVERGED, "restart"), (5, FAILED, "uninstall failed")):
+            with self.subTest(code=code), redirect_stderr(io.StringIO()):
+                result = self.winget(code=code).uninstall("winget", "Microsoft.Outlook")
+                self.assertEqual(result.status, status)
+                self.assertIn(detail, result.detail)
+                argv = self.calls[-1]
+                self.assertEqual(argv[1:5], ["uninstall", "--id", "Microsoft.Outlook", "--exact"])
+                self.assertNotIn("--source", argv)
+
+    def test_chocolatey_uninstall_is_elevated_and_keeps_dependencies(self):
+        seen = []
+        provider = ChocolateyProvider(lambda package: Result(CONVERGED, "installed"), lambda *a, **k: (0, "", ""),
+                                      lambda name: name, lambda package: seen.append(package) or Result(CONVERGED, "removed"))
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(provider.uninstall("chocolatey", "anycubic-slicer-next").status, CONVERGED)
+        self.assertEqual(seen, ["anycubic-slicer-next"])
+        script = (ROOT / "platforms/windows/consumers/elevated/choco-uninstall.ps1").read_text(encoding="utf-8")
+        command = next(line for line in script.splitlines() if line.startswith("& choco uninstall"))
+        self.assertNotIn("--remove-dependencies", command)
+        self.assertNotIn(" -x", command)
+
     def test_winget_inventory_comes_from_export(self):
         def capture(argv, **kwargs):
             Path(argv[argv.index("--output") + 1]).write_text(json.dumps(
@@ -247,11 +287,71 @@ class AdapterTests(unittest.TestCase):
         spec.loader.exec_module(self.module)
         self.adapter = self.module.WindowsAdapter(ROOT)
 
-    def test_onedrive_removal_is_dispatched(self):
-        node = next(n for n in winvm_plan()["nodes"] if n.get("kind") == "strip-onedrive")
+    def test_explorer_pins_wait_for_the_share_they_pin(self):
+        node = next(n for n in profile_plan("winvm")["nodes"] if n["id"] == "desktop.explorer-pins")
+        self.assertEqual(node["depends_on"], ["smb.storage"])
+        self.assertEqual(json.loads(node["args"][0])[-1], "Z:\\")
         argv = self.adapter._argv("verify", node)
+        self.assertTrue(argv[argv.index("-File") + 1].endswith("explorer-pins.ps1"))
+        self.assertIn("-FoldersBase64", argv)
+
+    def test_unison_profiles_come_from_the_documents_root(self):
+        node = next(n for n in profile_plan("winvm")["nodes"] if n["id"] == "unison.profiles")
+        self.assertEqual(node["args"], ["external/documents/UnisonProfiles"])
+        self.assertTrue(node["replace_on_drift"])
+        argv = self.adapter._argv("apply", node)
+        self.assertTrue(argv[argv.index("-File") + 1].endswith("unison-profiles.ps1"))
+        self.assertEqual(Path(argv[argv.index("-Source") + 1]), ROOT / "external" / "documents" / "UnisonProfiles")
+
+    def test_wallpaper_bundles_only_the_named_image(self):
+        node = next(n for n in profile_plan("winvm")["nodes"] if n["id"] == "desktop.wallpaper")
+        self.assertEqual(node["args"], ["external/wallpapers/MountainWorld.jpg", "fit"])
+        argv = self.adapter._argv("apply", node)
+        self.assertTrue(argv[argv.index("-File") + 1].endswith("desktop-wallpaper.ps1"))
+        self.assertEqual(argv[argv.index("-Fit") + 1], "fit")
+        with tempfile.TemporaryDirectory() as folder:
+            wallpapers, payload = Path(folder) / "wallpapers", Path(folder) / "payload"
+            wallpapers.mkdir()
+            for name in ("MountainWorld.jpg", "Other.jpg", "Thumbs.db"):
+                (wallpapers / name).write_bytes(b"x")
+            roots = {"schema_version": 1, "machines": {build.socket.gethostname(): {"roots": {"wallpapers": str(wallpapers)}}}}
+            spec = {"kind": "desktop-wallpaper", "root": "wallpapers", "image": "MountainWorld.jpg", "fit": "fit"}
+            with patch("sources.load_roots", return_value=roots):
+                copied = build.safe_copy_selected_config("desktop.wallpaper", {"windows": spec}, "windows", payload)
+            self.assertEqual(copied, ["external/wallpapers/MountainWorld.jpg"])
+            self.assertEqual([p.name for p in (payload / "external" / "wallpapers").iterdir()], ["MountainWorld.jpg"])
+
+    def test_wallpaper_refuses_bad_settings(self):
+        profile = json.loads((ROOT / "profiles" / "winvm.json").read_text(encoding="utf-8"))
+        for settings, message in (({"fit": "fit"}, "needs an image"), ({"image": "notes.txt"}, "image must be one of"),
+                                  ({"image": "a.jpg", "fit": "zoom"}, "fit must be one of"),
+                                  ({"image": "../secret.jpg"}, "Unsafe relative source path")):
+            merged = {**profile["configuration_settings"], "desktop.wallpaper": settings}
+            with self.subTest(settings=settings), self.assertRaisesRegex(ValueError, message):
+                profile_plan("winvm", configuration_settings=merged)
+
+    def test_explorer_pins_refuse_bad_folders(self):
+        profile = json.loads((ROOT / "profiles" / "winvm.json").read_text(encoding="utf-8"))
+        for folders, message in ((["Desktop"], "absolute Windows path"), (["C:\\a", "c:\\A\\"], "twice"),
+                                 ([], "needs a folders list")):
+            settings = {**profile["configuration_settings"], "desktop.explorer-pins": {"folders": folders}}
+            with self.subTest(folders=folders), self.assertRaisesRegex(ValueError, message):
+                profile_plan("winvm", configuration_settings=settings)
+
+    def test_setup_launcher_is_baseline_and_names_the_profile(self):
+        for name in ("winvm", "desktop"):
+            with self.subTest(profile=name):
+                node = next(n for n in profile_plan(name)["nodes"] if n["id"] == "desktop.setup-launcher")
+                self.assertEqual((node["args"], node["depends_on"]), ([name], []))
+                argv = self.adapter._argv("apply", node)
+                self.assertTrue(argv[argv.index("-File") + 1].endswith("setup-launcher.ps1"))
+                self.assertEqual(argv[-2:], ["-ProfileId", name])
+
+    def test_clear_apps_runs_the_onedrive_consumer(self):
+        node = next(n for n in winvm_plan()["nodes"] if n.get("kind") == "clear-apps")
+        argv = self.adapter._onedrive_argv("verify", node)
         self.assertTrue(argv[argv.index("-File") + 1].endswith("strip-onedrive.ps1"))
-        self.assertEqual(argv[-4:], ["-Mode", "verify", "-ConfigId", "windows.strip-onedrive"])
+        self.assertEqual(argv[-4:], ["-Mode", "verify", "-ConfigId", "windows.clear-apps"])
 
     def test_settings_sync_is_dispatched(self):
         node = next(n for n in winvm_plan()["nodes"] if n.get("kind") == "disable-settings-sync")
@@ -260,7 +360,7 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(argv[-4:], ["-Mode", "verify", "-ConfigId", "windows.disable-settings-sync"])
 
     def test_ssh_identity_generate_dispatch_preserves_profile_comment(self):
-        node = next(n for n in profile_plan("winvm-lean")["nodes"] if n["id"] == "ssh.identity")
+        node = next(n for n in profile_plan("winvm")["nodes"] if n["id"] == "ssh.identity")
         argv = self.adapter._argv("apply", node)
         self.assertIsNotNone(argv)
         self.assertTrue(argv[argv.index("-File") + 1].endswith("ssh-identity.ps1"))
@@ -271,13 +371,11 @@ class AdapterTests(unittest.TestCase):
     def test_onedrive_and_execution_policy_precede_powershell_loader(self):
         nodes = winvm_plan()["nodes"]
         positions = {node["id"]: index for index, node in enumerate(nodes)}
-        self.assertLess(positions["windows.strip-onedrive"], positions["shell.powershell-loader"])
-        self.assertLess(positions["windows.powershell-execution-policy"],
-                        positions["powershell.execution-policy"])
-        self.assertLess(positions["powershell.execution-policy"], positions["shell.powershell-loader"])
+        self.assertLess(positions["windows.clear-apps"], positions["shell.powershell-loader"])
+        self.assertLess(positions["windows.powershell-execution-policy"], positions["shell.powershell-loader"])
 
     def test_every_configuration_maps_to_parameters_its_script_declares(self):
-        for node in winvm_plan()["nodes"] + profile_plan("mini")["nodes"] + profile_plan("desktop")["nodes"]:
+        for node in winvm_plan()["nodes"] + profile_plan("mini")["nodes"] + profile_plan("desktop-tabs")["nodes"]:
             if node["kind"] not in self.module.CONSUMERS and node["kind"] not in {
                     "powershell-profile-snippet", "powershell-profile-loader"}:
                 continue
@@ -322,10 +420,6 @@ class AdapterTests(unittest.TestCase):
             self.adapter.refresh_path()
             self.adapter.refresh_path()
             self.assertEqual(os.environ["PATH"], os.pathsep.join(["C:\\Old", "C:\\Temp", "C:\\New"]))
-
-    def test_execution_policy_only_warns(self):
-        with patch.object(process, "consumer_probe", return_value=Result(MISSING, "Restricted")):
-            self.assertEqual(self.adapter.probe_readiness({"kind": "execution-policy"}).status, WARNING)
 
     def test_path_refresh_is_scoped_to_package_handlers(self):
         package = {"id": "package.git", "name": "package.git", "kind": "package",
@@ -376,6 +470,152 @@ class AdapterTests(unittest.TestCase):
         argv = self.adapter._argv("verify", loader)
         self.assertIn("-SnippetsBase64", argv)
         self.assertNotIn("-Source", argv)
+
+
+class FakeProvider:
+    """A winget stand-in: knows what is installed and records what it removes."""
+    names = ("winget", "winget-msstore")
+
+    def __init__(self, installed):
+        self.present = {name.lower() for name in installed}
+        self.removed = []
+
+    def available(self):
+        return True
+
+    def installed_version(self, provider, package):
+        return f"{package} 1.0" if package.lower() in self.present else None
+
+    def uninstall(self, provider, package):
+        self.removed.append(package)
+        self.present.discard(package.lower())
+        return Result(CONVERGED, "removed")
+
+
+class ClearAppsTests(unittest.TestCase):
+    REMOVE = ["winget:Microsoft.365Copilot", "winget:Microsoft.Outlook", "winget:Microsoft.Teams"]
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location(
+            "machineconfigs_windows_adapter_clear", ROOT / "platforms" / "windows" / "adapter.py")
+        self.module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.module)
+        self.adapter = self.module.WindowsAdapter(ROOT)
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.record = self.module.InstallRecord(Path(self.folder.name) / "installed-packages.json")
+        self.adapter.install_record = self.record
+        onedrive = patch.object(process, "consumer_probe", return_value=Result(CONVERGED, "OneDrive is gone."))
+        self.onedrive = onedrive.start()
+        self.addCleanup(onedrive.stop)
+
+    def node(self, remove=(), dropped=False, keep=("winget:Git.Git",)):
+        settings = {"remove": [dict(zip(("provider", "package"), item.split(":", 1))) for item in remove],
+                    "remove_dropped_packages": dropped, "keep": list(keep),
+                    "protected": {key: list(value) for key, value in build.PROTECTED_REMOVALS.items()}}
+        return {"id": "windows.clear-apps", "name": "windows.clear-apps", "kind": "clear-apps",
+                "interactive": True, "args": [json.dumps(settings)]}
+
+    def use(self, *installed):
+        provider = FakeProvider(installed)
+        self.adapter.providers = [provider]
+        return provider
+
+    # -- build ------------------------------------------------------------------
+    def test_winvm_lists_the_apps_to_remove(self):
+        node = next(n for n in profile_plan("winvm")["nodes"] if n["id"] == "windows.clear-apps")
+        settings = json.loads(node["args"][0])
+        listed = [f"{e['provider']}:{e['package']}" for e in settings["remove"]]
+        self.assertEqual(listed[:3], self.REMOVE)
+        # Installed by the first run, before the install record existed, then dropped.
+        self.assertIn("winget:SoftFever.OrcaSlicer", listed)
+        self.assertTrue(settings["remove_dropped_packages"])
+        self.assertIn("chocolatey:rustdesk", settings["keep"])
+
+    def test_build_refuses_unsafe_removals(self):
+        for entry, message in (
+                ("winget:Microsoft.AppInstaller", "depend on it"),
+                ("winget:Microsoft.VCRedist.2015+.x64", "depend on it"),
+                ("winget:Git.Git", "also installs it"),
+                ("chocolatey:rustdesk.install", "depends on it"),
+                ("Outlook", "followed by an exact package ID"),
+                ("apt:vim", "followed by an exact package ID")):
+            profile = json.loads((ROOT / "profiles" / "winvm.json").read_text(encoding="utf-8"))
+            settings = {**profile["configuration_settings"], "windows.clear-apps": {"remove": [entry]}}
+            with self.subTest(entry=entry), self.assertRaisesRegex(ValueError, message):
+                profile_plan("winvm", configuration_settings=settings)
+
+    # -- adapter ----------------------------------------------------------------
+    def test_listed_apps_are_reported_then_removed(self):
+        provider = self.use("Microsoft.Outlook", "Microsoft.Teams", "Some.Other")
+        node = self.node(self.REMOVE)
+        before = self.adapter.probe(node)
+        self.assertEqual(before.status, MISSING)
+        self.assertIn("winget:Microsoft.Outlook (listed in remove)", before.detail)
+        self.assertNotIn("365Copilot (listed", before.detail)  # not installed here
+        result = self.adapter.apply(node)
+        self.assertEqual(result.status, CONVERGED, result.detail)
+        self.assertEqual(provider.removed, ["Microsoft.Outlook", "Microsoft.Teams"])
+        self.assertEqual(self.adapter.probe(node).status, CONVERGED)
+
+    def test_dropped_packages_are_removed_only_from_the_record(self):
+        provider = self.use("Old.App", "Never.Recorded", "Git.Git", "Microsoft.AppInstaller")
+        self.record.adopt([{"provider": "winget", "package": "Old.App"},
+                           {"provider": "winget", "package": "Git.Git"},
+                           {"provider": "winget", "package": "Microsoft.AppInstaller"},
+                           {"provider": "winget", "package": "Already.Gone"}])
+        result = self.adapter.apply(self.node(dropped=True))
+        self.assertEqual(result.status, CONVERGED, result.detail)
+        # Kept by the profile, protected, or never recorded: untouched.
+        self.assertEqual(provider.removed, ["Old.App"])
+        self.assertEqual({item["package"] for item in self.record.packages()}, {"Git.Git", "Microsoft.AppInstaller"})
+
+    def test_adopt_records_confirmed_packages_once(self):
+        self.use("Git.Git")
+        node = self.node(dropped=True)
+        self.assertIn("not been adopted", self.adapter.probe(node).detail)
+        with patch.object(self.adapter, "_confirm", return_value=True) as confirm, redirect_stderr(io.StringIO()):
+            self.assertEqual(self.adapter.apply(node).status, CONVERGED)
+        confirm.assert_called_once()
+        self.assertTrue(self.record.adopted())
+        self.assertEqual([item["how"] for item in self.record.packages()], ["adopted"])
+        # Dropping Git from the profile now removes it.
+        provider = self.use("Git.Git")
+        with patch.object(self.adapter, "_confirm") as confirm:
+            self.assertEqual(self.adapter.apply(self.node(dropped=True, keep=())).status, CONVERGED)
+        confirm.assert_not_called()
+        self.assertEqual(provider.removed, ["Git.Git"])
+
+    def test_declining_adopt_records_nothing(self):
+        provider = self.use("Git.Git")
+        with patch.object(self.adapter, "_confirm", return_value=False), redirect_stderr(io.StringIO()):
+            self.assertEqual(self.adapter.apply(self.node(dropped=True, keep=())).status, CONVERGED)
+        self.assertTrue(self.record.adopted())
+        self.assertEqual((self.record.packages(), provider.removed), ([], []))
+
+    def test_adopt_without_a_terminal_changes_nothing(self):
+        self.use("Git.Git")
+        with patch.object(self.adapter, "_confirm", return_value=None), redirect_stderr(io.StringIO()):
+            result = self.adapter.apply(self.node(dropped=True))
+        self.assertEqual(result.status, MISSING)
+        self.assertFalse(self.record.adopted())
+
+    def test_other_apps_wait_for_onedrive(self):
+        provider = self.use("Microsoft.Outlook")
+        self.onedrive.return_value = Result(MISSING, "OneDrive is installed.")
+        with patch.object(process, "consumer_apply", return_value=Result(FAILED, "uninstall failed")):
+            result = self.adapter.apply(self.node(self.REMOVE))
+        self.assertEqual((result.status, provider.removed), (FAILED, []))
+
+    def test_fresh_installs_join_the_record(self):
+        package = {"id": "package.git", "kind": "package", "provider": "winget", "package": "Git.Git"}
+        with patch.object(self.adapter, "refresh_path"):
+            for detail in ("already installed", "installed"):
+                with patch("runner.providers.apply_application", return_value=Result(CONVERGED, detail)):
+                    self.adapter.apply(package)
+                self.assertEqual(len(self.record.packages()), int(detail == "installed"))
+        self.assertEqual(self.record.packages()[0]["config_id"], "package.git")
+        self.assertFalse(self.record.adopted())
 
 
 class DeliveryTests(unittest.TestCase):

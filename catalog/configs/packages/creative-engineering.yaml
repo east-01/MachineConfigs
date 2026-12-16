@@ -6,6 +6,10 @@ configurations:
       provider: chocolatey
       package: anycubic-slicer-next
       requires: [package.chocolatey]
+      launch: aumid@{6D809377-6AF0-444B-8957-A3773F02200E}\AnycubicSlicerNext\AnycubicSlicerNext.exe
+      verify:
+        files: ['%ProgramFiles%\AnycubicSlicerNext\AnycubicSlicerNext.exe']
+        note: Path seen on Ethan-Desktop, Windows 11 build 26200, on 2026-12-16.
     macos:
       kind: package
       provider: manual
@@ -14,24 +18,15 @@ configurations:
       kind: package
       provider: manual
       url: https://www.anycubic.com/en/slicerNextDownload
-  package.arduino-ide:
+  package.audacity:
     windows:
       kind: package
       provider: winget
-      package: ArduinoSA.IDE.stable
+      package: Audacity.Audacity
+      launch: aumid@{6D809377-6AF0-444B-8957-A3773F02200E}\Audacity\Audacity.exe
       verify:
-        files: ['%LOCALAPPDATA%\Programs\Arduino IDE\Arduino IDE.exe']
-        note: Path seen on Windows 11 build 26200 on 2026-12-10.
-    macos:
-      kind: package
-      provider: manual
-      url: https://www.arduino.cc/en/software/
-    linux:
-      kind: package
-      provider: manual
-      url: https://www.arduino.cc/en/software/
-  package.audacity:
-    windows: {kind: package, provider: winget, package: Audacity.Audacity}
+        files: ['%ProgramFiles%\Audacity\Audacity.exe']
+        note: Path seen on Ethan-Desktop, Windows 11 build 26200, on 2026-12-16.
     macos: {kind: package, provider: homebrew-cask, package: audacity}
     linux: {kind: package, provider: apt, package: audacity}
   package.blender:
@@ -39,7 +34,9 @@ configurations:
       kind: package
       provider: winget
       package: BlenderFoundation.Blender
-      verify: {command: 'blender --version', evidence: 'https://www.blender.org/download/'}
+      verify:
+        files: ['%ProgramFiles%\Blender Foundation\Blender *\blender.exe']
+        note: Path seen on winvm, Windows 11 build 26300, on 2026-12-16. The installer doesn't add it to PATH.
     macos:
       kind: package
       provider: homebrew-cask
@@ -51,10 +48,25 @@ configurations:
       package: blender
       verify: {command: 'blender --version', evidence: 'https://www.blender.org/download/'}
   package.creality-print:
-    windows: {kind: package, provider: winget, package: Creality.CrealityPrint}
+    windows:
+      kind: package
+      provider: winget
+      package: Creality.CrealityPrint
+      # The Start menu ID includes the version; update it with a major release.
+      launch: aumid@{6D809377-6AF0-444B-8957-A3773F02200E}\Creality\Creality Print 7.1\CrealityPrint.exe
+      verify:
+        files: ['%ProgramFiles%\Creality\Creality Print *\CrealityPrint.exe']
+        note: Path seen on Ethan-Desktop, Windows 11 build 26200, on 2026-12-16.
     macos: {kind: package, provider: manual, url: 'https://www.creality.com/download'}
   package.freecad:
-    windows: {kind: package, provider: winget, package: FreeCAD.FreeCAD}
+    windows:
+      kind: package
+      provider: winget
+      package: FreeCAD.FreeCAD
+      verify:
+        # Machine-wide on Ethan-Desktop; per-user on winvm (its folder seen there).
+        files: ['%ProgramFiles%\FreeCAD *\bin\freecad.exe', '%LOCALAPPDATA%\Programs\FreeCAD *\bin\freecad.exe']
+        note: Path seen on Ethan-Desktop, Windows 11 build 26200, on 2026-12-16.
     macos: {kind: package, provider: homebrew-cask, package: freecad}
     linux: {kind: package, provider: manual, url: 'https://www.freecad.org/download/'}
   package.miktex:
@@ -67,17 +79,13 @@ configurations:
         note: Path seen on Windows 11 build 26200 on 2026-12-10.
     macos: {kind: package, provider: manual, url: 'https://miktex.org/download'}
     linux: {kind: package, provider: manual, url: 'https://miktex.org/download'}
-  package.orcaslicer:
-    windows: {kind: package, provider: winget, package: SoftFever.OrcaSlicer}
-    macos: {kind: package, provider: manual, url: 'https://www.orcaslicer.com/download'}
-    linux: {kind: package, provider: manual, url: 'https://www.orcaslicer.com/download'}
   package.unity-hub:
     windows:
       kind: package
       provider: winget
       package: Unity.UnityHub
-      verify:
-        files: ['%ProgramFiles%\Unity Hub\Unity Hub.exe']
-        note: Path seen on Windows 11 build 26200 on 2026-12-10.
+      launch: aumid@com.unity3d.unityhub
+      # No automated check: on winvm (2026-12-16) winget reported it installed
+      # while no Unity Hub.exe existed anywhere, so the result is verified by hand.
     macos: {kind: package, provider: manual, url: 'https://unity.com/download'}
     linux: {kind: package, provider: manual, url: 'https://unity.com/download'}

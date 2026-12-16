@@ -1,5 +1,12 @@
 schema_version: 1
 configurations:
+  # File Explorer's Quick access pins, in order. The profile supplies `folders`
+  # (absolute paths; %VARIABLES% allowed) through configuration_settings. The
+  # list is exact: other pins are unpinned. Missing folders are created; none is
+  # moved or deleted. A drive letter mapped by a selected share waits for that mapping.
+  desktop.explorer-pins:
+    windows:
+      kind: explorer-pins
   # Which apps are pinned, and in what order. The order is machine-specific, so
   # the profile supplies it through `configuration_settings`:
   #   taskbar:    macOS Dock / Windows taskbar
@@ -11,3 +18,20 @@ configurations:
       kind: pinned-apps
     windows:
       kind: pinned-apps
+  # A "Finish MachineConfigs setup" launcher on the user's desktop. It runs
+  # this profile's -Apply from %USERPROFILE%\mcfg, so after a delivery and a
+  # first run over SSH the operator can sign in at the desktop, double-click
+  # it, and finish the steps that need a desktop session. A file of the same
+  # name that MachineConfigs didn't write is never replaced.
+  desktop.setup-launcher:
+    windows:
+      kind: setup-launcher
+  # The desktop wallpaper. The profile names `image`, a file under the build
+  # machine's `wallpapers` source root (Z:\Pictures\Wallpapers), and may set
+  # `fit`: fill (default), fit, stretch, center, tile or span. Only that file is
+  # bundled. Like the other personalization settings, it needs activated Windows.
+  desktop.wallpaper:
+    windows:
+      kind: desktop-wallpaper
+      root: wallpapers
+      fit: fill

@@ -1,0 +1,38 @@
+# Chat, music and AI assistant apps. Windows IDs: winget search/show and
+# Get-StartApps on Ethan-Desktop (Windows 11 build 26200), 2026-12-16.
+# Store (MSIX) apps install under %ProgramFiles%\WindowsApps, which users can't
+# list, so they have no file check: the run reports them for manual review.
+schema_version: 1
+configurations:
+  package.chatgpt-classic:
+    windows:
+      kind: package
+      provider: winget-msstore
+      package: 9NT1R1C2HH7J
+      launch: aumid@OpenAI.ChatGPT-Desktop_2p2nqsd0c76g0!ChatGPT
+  package.discord:
+    windows:
+      kind: package
+      provider: winget
+      package: Discord.Discord
+      launch: aumid@com.squirrel.Discord.Discord
+      verify:
+        files: ['%LOCALAPPDATA%\Discord\Update.exe']
+        note: Path seen on Ethan-Desktop, Windows 11 build 26200, on 2026-12-16.
+  # The desktop app; the command-line tool is a separate package (Anomaly.OpenCode).
+  package.opencode:
+    windows:
+      kind: package
+      provider: winget
+      package: Anomaly.OpenCode.Desktop
+      launch: aumid@ai.opencode.desktop
+      verify:
+        files: ['%LOCALAPPDATA%\Programs\@opencode-aidesktop\OpenCode.exe']
+        note: Path seen on Ethan-Desktop, Windows 11 build 26200, on 2026-12-16.
+  # The Microsoft Store edition, as installed on Ethan-Desktop (not winget's Spotify.Spotify).
+  package.spotify:
+    windows:
+      kind: package
+      provider: winget-msstore
+      package: 9NCBCSZSJRSB
+      launch: aumid@SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify

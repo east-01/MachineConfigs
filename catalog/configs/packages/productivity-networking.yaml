@@ -1,17 +1,8 @@
 # Logical package IDs; provider identifiers remain platform-specific.
 # Windows launch values: Get-StartApps on Windows 11 build 26200, 2026-12-10;
-# confirm on the VM. Chrome's per-user Windows ID remains uncataloged.
+# confirm on the VM.
 # Homebrew bundle names checked against formulae.brew.sh cask data, 2026-12-10.
 configurations:
-  package.chrome:
-    windows: {kind: package, provider: winget, package: Google.Chrome.EXE}
-    macos:
-      kind: package
-      provider: homebrew-cask
-      package: google-chrome
-      launch: app@/Applications/Google Chrome.app
-      verify: {files: ['/Applications/Google Chrome.app'], evidence: 'https://formulae.brew.sh/cask/google-chrome'}
-    linux: {kind: package, provider: manual, url: 'https://www.google.com/chrome/'}
   package.firefox:
     windows:
       kind: package

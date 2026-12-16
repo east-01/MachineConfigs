@@ -15,6 +15,8 @@
 
 For first-time enrollment, select `mode: generate`; register the displayed public key on the hub/devices, then store the pair under the profile's `source_path` in `Z:\Documents\MachineSecrets` and switch to `mode: existing` for redeploys. The private key enters deployment bundles only in `existing` mode; protect those bundles. The hub host key must also be trusted. Create any referenced 1Password items before applying. See the [SSH identity and agent spec](../specs/ssh-identity-agent.md), [1Password-backed configuration](../specs/configuration-payloads.md#1password-backed-configuration), and [remote shutdown](../specs/remote-shutdown.md).
 
+The `ssh` configuration group selects `ssh.authorized_keys`, `ssh.config`, and `ssh.remote-login`. It does not select `smb.storage`.
+
 ## WireGuard and SMB
 
 The `wireguard` group selects the tunnel and endpoint switch. The `remote-access` group selects [packages](applications.md#package-groups).

@@ -1,7 +1,12 @@
 3d-printing:
   - package.creality-print
-  - package.orcaslicer
   - package.anycubicslicernext
+ai-assistants:
+  - package.chatgpt-classic
+  - package.opencode
+chat-media:
+  - package.discord
+  - package.spotify
 core:
   - package.onepassword
   - package.onepassword-cli
@@ -19,7 +24,6 @@ dev-expanded:
   - package.docker-desktop
   - package.helm
   - package.cmake
-  - package.graphviz
   - package.java-17
   - package.dotnet-sdk-8
 engineering-cad:
@@ -33,15 +37,21 @@ gaming-expanded:
   - package.prism-launcher
   - package.roblox
   - package.wizard101
+game-clients:
+  - package.epic-games-launcher
+  - package.minecraft-launcher
+  - package.prism-launcher
+  - package.roblox
+  - package.steam
+  - package.ubisoft-connect
+  - package.wizard101
 homelab-administration:
   - package.aws-cli
   - package.helm
-  - package.minikube
   - package.wireguard
   - package.wireshark
 kubernetes-infrastructure:
   - package.helm
-  - package.minikube
   - package.aws-cli
 remote-access:
   - package.rustdesk
@@ -53,7 +63,6 @@ streaming-recording:
 win-dev:
   - package.visual-studio-build-tools
   - package.wsl-ubuntu
-  - package.arduino-ide
   - package.unity-hub
   - package.miktex
   - package.strawberry-perl

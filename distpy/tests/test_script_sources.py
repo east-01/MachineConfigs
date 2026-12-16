@@ -135,7 +135,9 @@ class PlanTests(unittest.TestCase):
             argv = ["build.py", "--profile", "desktop-unison", "--version",
                     (ROOT / "VERSION").read_text().strip(), "--delivery", "finish",
                     "--non-interactive", "--output-root", str(root / "output")]
-            with patch.object(sys, "argv", argv), patch("sources.load_roots", return_value=mapping), patch("build.CONSOLE"):
+            fixture = Path(__file__).resolve().parent / "fixtures/profiles/desktop-unison.json"
+            with patch.object(sys, "argv", argv), patch("sources.load_roots", return_value=mapping), \
+                    patch("build.load_profiles", return_value={"desktop-unison": fixture}), patch("build.CONSOLE"):
                 self.assertEqual(build.main(), 0)
             manifest_path = next((root / "output").glob("*/BUILD-MANIFEST.json"))
             manifest = json.loads(manifest_path.read_text())

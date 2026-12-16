@@ -6,9 +6,24 @@ unison:
 
 # Every Windows installation.
 windows-base:
-  - windows.strip-onedrive
+  - desktop.setup-launcher
+  - windows.clear-apps
   - windows.disable-settings-sync
   - windows.powershell-execution-policy
+
+# Shared Windows desktop personalization and app-pin configuration.
+windows-desktop-experience:
+  - desktop.explorer-pins
+  - desktop.pinned-apps
+  - desktop.system-theme
+  - desktop.taskbar-settings
+  - desktop.wallpaper
+
+# Shared SSH client and server setup. SMB storage remains independently selected.
+ssh:
+  - ssh.authorized_keys
+  - ssh.config
+  - ssh.remote-login
 
 # Every installation: the TalosVPN tunnel plus endpoint switching.
 wireguard:

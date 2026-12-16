@@ -97,9 +97,10 @@ class BuildRuleTests(unittest.TestCase):
         def load(platform, value):
             return build.validate_configuration_spec(platform, "os.x", {"kind": "os-app", "launch": value})
         for value in ("aumid@Microsoft.Windows.Explorer", "aumid@Vendor.App_abc123!App",
+                      r"aumid@{6D809377-6AF0-444B-8957-A3773F02200E}\Epic Games\Launcher\EpicGamesLauncher.exe",
                        r"link@%LOCALAPPDATA%\Microsoft\Windows\Start Menu\Programs\X.lnk"):
             load("windows", value)
-        for entry in ({"windows": "firefox"}, {"windows": "aumid@has space"}, {"windows": "link@X.lnk"},
+        for entry in ({"windows": "firefox"}, {"windows": "aumid@ leading-space"}, {"windows": "aumid@tab\there"}, {"windows": "link@X.lnk"},
                       {"macos": "/Applications/X.app"}, {"macos": "app@Applications/X.app"},
                        {"macos": "app@/Applications/X"}, {"linux": None}):
             with self.subTest(entry=entry), self.assertRaises(ValueError):
@@ -114,7 +115,7 @@ class BuildRuleTests(unittest.TestCase):
 
     def test_mack_profile_builds_and_the_review_shows_its_order(self):
         from rich.console import Console
-        profile = json.loads((ROOT / "profiles/mack.json").read_text(encoding="utf-8"))
+        profile = json.loads((Path(__file__).resolve().parent / "fixtures/profiles/mack.json").read_text(encoding="utf-8"))
         order = profile["configuration_settings"].get(PIN, {}).get("taskbar")
         if PIN not in profile["configuration_includes"]:
             self.skipTest("Mack does not select pinned apps")

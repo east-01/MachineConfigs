@@ -6,6 +6,11 @@ configurations:
     windows:
       kind: os-app
       launch: aumid@Microsoft.Windows.Explorer
+  # Remote Desktop Connection (mstsc). Get-StartApps on Ethan-Desktop, 2026-12-16.
+  os.remote-desktop:
+    windows:
+      kind: os-app
+      launch: aumid@Microsoft.Windows.RemoteDesktop
   os.system-settings:
     macos:
       kind: os-app
@@ -20,3 +25,8 @@ configurations:
     windows:
       kind: os-app
       launch: aumid@Microsoft.WindowsTerminal_8wekyb3d8bbwe!App
+  # Windows PowerShell 5.1. Get-StartApps on Ethan-Desktop, 2026-12-16.
+  os.windows-powershell:
+    windows:
+      kind: os-app
+      launch: aumid@{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe

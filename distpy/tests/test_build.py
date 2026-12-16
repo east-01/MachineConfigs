@@ -32,9 +32,12 @@ from build import (
 sys.path.insert(0, str(ROOT / "platforms" / "shared"))
 from runner import providers as runner_providers
 
+# Archived machine profiles kept as test fixtures (see fixtures/README.md).
+FIXTURE_PROFILES = Path(__file__).resolve().parent / "fixtures" / "profiles"
+
 
 def mack_plan():
-    profile = json.loads((ROOT / "profiles/mack.json").read_text(encoding="utf-8"))
+    profile = json.loads((FIXTURE_PROFILES / "mack.json").read_text(encoding="utf-8"))
     config_ids, configs, config_sources = (
         resolve_machine_selections_with_sources(profile)
     )
@@ -137,7 +140,7 @@ class VersionTests(unittest.TestCase):
 
 class SelectionTests(unittest.TestCase):
     def test_profile_resolution_adds_configuration_app_and_config_dependencies(self):
-        profile = json.loads((ROOT / "profiles/mack.json").read_text(encoding="utf-8"))
+        profile = json.loads((FIXTURE_PROFILES / "mack.json").read_text(encoding="utf-8"))
         config_ids, _ = resolve_machine_selections(profile)
         self.assertNotIn("package.wireguard", config_ids)
         self.assertIn("package.wireguard-tools", config_ids)
@@ -156,20 +159,14 @@ class SelectionTests(unittest.TestCase):
             "dependent.configuration": {"depends_on": ["needed.application"], "section": "Configurations"},
         }), ["z.configuration", "a.application", "needed.application", "dependent.configuration"])
 
-    def test_winvm_lean_retains_essential_packages_and_configuration_features(self):
-        profile = json.loads((ROOT / "profiles/winvm-lean.json").read_text(encoding="utf-8"))
-        config_ids, definitions = resolve_machine_selections(profile)
-        package_ids = {item for item in config_ids
-                       if definitions.get(item, {}).get("windows", {}).get("kind") == "package"}
-        self.assertEqual(package_ids, {
-            "package.onepassword", "package.onepassword-cli", "package.firefox",
-            "package.git", "package.vscode", "package.node-24",
-            "package.python-3.13", "package.uv", "package.chocolatey",
-            "package.unison", "package.wireguard",
-        })
-        self.assertIn("windows.powershell-execution-policy", config_ids)
-        self.assertIn("windows.strip-onedrive", config_ids)
-        self.assertIn("windows.disable-settings-sync", config_ids)
+    def test_windows_profiles_select_the_windows_base_configurations(self):
+        for name in ("winvm", "desktop"):
+            profile = json.loads((ROOT / "profiles" / f"{name}.json").read_text(encoding="utf-8"))
+            config_ids, _ = resolve_machine_selections(profile)
+            with self.subTest(profile=name):
+                for config_id in ("windows.powershell-execution-policy", "windows.clear-apps",
+                                  "windows.disable-settings-sync", "desktop.setup-launcher"):
+                    self.assertIn(config_id, config_ids)
 
     def test_mack_execution_plan_orders_the_mixed_pool(self):
         plan = mack_plan()
@@ -286,7 +283,7 @@ class SelectionTests(unittest.TestCase):
         self.assertIn("no linux consumer", node["detail"])
 
     def test_mack_bundle_contains_execution_plan_and_shared_runner(self):
-        profile_path = ROOT / "profiles" / "mack.json"
+        profile_path = FIXTURE_PROFILES / "mack.json"
         profile = json.loads(profile_path.read_text(encoding="utf-8"))
         config_ids, configs, config_sources = (
             resolve_machine_selections_with_sources(profile)
@@ -379,7 +376,7 @@ class SelectionTests(unittest.TestCase):
             "powershell.base64-tools", "powershell.history-tools",
             "powershell.terminal-tab-identity", "powershell.terminal-tab-identity-table",
             "shell.powershell-loader",
-            "powershell.execution-policy",
+            "windows.powershell-execution-policy", "windows.clear-apps",
         })
 
     def test_windows_profile_catalog_and_groups_resolve(self):

@@ -1,15 +1,19 @@
 schema_version: 1
 configurations:
+  # Remove OneDrive and block its file sync, then remove the apps a profile
+  # lists in `remove` and, with remove_dropped_packages, packages MachineConfigs
+  # installed that the profile no longer selects. The one configuration that
+  # removes software: selecting it, and listing apps, is the authorization.
+  # Files are never deleted. See docs/specs/clear-apps.md.
+  windows.clear-apps:
+    windows:
+      kind: clear-apps
+      remove: []
+      remove_dropped_packages: false
   # Disable Windows settings synchronization by machine policy.
   windows.disable-settings-sync:
     windows:
       kind: disable-settings-sync
-  # Uninstall OneDrive and block its file sync by policy. The one configuration
-  # that removes software: selecting it is the authorization. Files are never
-  # deleted. See docs/specs/windows-target.md, "OneDrive removal".
-  windows.strip-onedrive:
-    windows:
-      kind: strip-onedrive
   # WSL 2 without a Linux distribution. Not selected by hand: the applications
   # that need it name it in `requires`.
   windows.wsl:

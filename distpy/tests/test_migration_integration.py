@@ -12,14 +12,19 @@ import build
 
 
 class MigrationIntegrationTests(unittest.TestCase):
-    def test_winvm_full_selects_every_windows_configuration(self):
-        profile_path = build.ROOT / "profiles/winvm-full.json"
+    def test_winvm_selects_or_excludes_every_windows_configuration(self):
+        # Every Windows configuration is a deliberate choice for the full VM:
+        # selected, or named in configuration_excludes (hardware apps kept for
+        # physical machines).
+        profile_path = build.ROOT / "profiles/winvm.json"
         profile = json.loads(profile_path.read_text(encoding="utf-8"))
         configurations, _ = build.load_configuration_catalogs()
         windows_ids = {identifier for identifier, entry in configurations.items() if "windows" in entry}
 
         selected, _, _ = build.resolve_machine_selections_with_sources(profile)
-        self.assertEqual(set(selected), windows_ids)
+        excluded = set(profile["configuration_excludes"])
+        self.assertEqual(set(selected) | excluded, windows_ids)
+        self.assertEqual(set(selected) & excluded, set())
 
     def test_every_profile_bundles_and_dry_runs_without_an_adapter(self):
         for profile_path in sorted((build.ROOT / "profiles").glob("*.json")):
@@ -41,10 +46,18 @@ class MigrationIntegrationTests(unittest.TestCase):
                     pair.mkdir()
                     (pair / "id_ed25519").write_bytes(b"not-a-real-key-test-fixture")
                     (pair / "id_ed25519.pub").write_text("ssh-ed25519 test-only fixture\n")
+                documents = Path(folder) / "documents"
+                (documents / "UnisonProfiles").mkdir(parents=True)
+                (documents / "UnisonProfiles" / "sync.prf").write_text("# test fixture\n")
+                wallpapers = Path(folder) / "wallpapers"
+                wallpapers.mkdir()
+                (wallpapers / "MountainWorld.jpg").write_bytes(b"test fixture")
                 roots = {"schema_version": 1, "machines": {
                     build.socket.gethostname(): {"roots": {
                         "scripts": str(external),
-                        "machine-secrets": str(Path(folder) / "machine-secrets")}}}}
+                        "machine-secrets": str(Path(folder) / "machine-secrets"),
+                        "documents": str(documents),
+                        "wallpapers": str(wallpapers)}}}}
                 with patch("sources.load_roots", return_value=roots):
                     build.copy_bundle_sources(
                         payload, profile["id"], profile_path, platform, ids, definitions, sources)
@@ -80,7 +93,7 @@ class MigrationIntegrationTests(unittest.TestCase):
                                     for node in document["nodes"]))
 
     def test_legacy_profile_fields_fail_instead_of_silently_losing_packages(self):
-        profile = json.loads((build.ROOT / "profiles/mack.json").read_text(encoding="utf-8"))
+        profile = json.loads((Path(__file__).resolve().parent / "fixtures/profiles/mack.json").read_text(encoding="utf-8"))
         for key in ("application_groups", "application_includes", "application_excludes"):
             with self.subTest(key=key):
                 stale = {**profile, key: []}

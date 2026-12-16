@@ -22,6 +22,8 @@ WINDOWS_SESSION_LINE = re.compile(
     r'^(?:\$env:|set |export )(OP_SESSION_[A-Za-z0-9_]+) ?= ?"?([A-Za-z0-9_-]+)"?;?(?:\s*#.*)?$',
     re.IGNORECASE)
 OP_ACCOUNT_ADD_HINT = "op account add --address my.1password.com --email <your 1Password email>"
+# `op signin` attempts per run when the operator asks to try again.
+SIGNIN_ATTEMPTS = 3
 OP_ACCOUNT_ADD_FAILED = "1Password account setup was not completed; no account was confirmed."
 
 
@@ -138,7 +140,12 @@ class OnePasswordSession:
         # The runner's equivalent of `eval $(op signin)`: prompts stay on the
         # terminal, stdout is captured. `op signin` refuses to print a
         # session to a terminal, so stdout is never left on the TTY.
-        code, stdout = process.interactive_capture_stdout([op, "signin"], env=self.op_env())
+        # A mistyped password or code gets another try, at a terminal only.
+        for attempt in range(1, SIGNIN_ATTEMPTS + 1):
+            code, stdout = process.interactive_capture_stdout([op, "signin"], env=self.op_env())
+            if code == 0 or attempt == SIGNIN_ATTEMPTS or not self._retry_sign_in():
+                break
+            del stdout
         # Like the shell under eval, ignore blank and comment lines.
         lines = [line.strip() for line in stdout.splitlines()
                  if line.strip() and not line.strip().startswith(self.comment_prefixes)]
@@ -154,6 +161,19 @@ class OnePasswordSession:
             # Desktop-app integration: the app holds the session, nothing to keep.
             return Result(CONVERGED, "signed in")
         return Result(MISSING, "1Password sign-in did not return a session")
+
+    @staticmethod
+    def _retry_sign_in() -> bool:
+        """After a failed `op signin`: try again? Only asked at a terminal."""
+        if not all(getattr(stream, "isatty", lambda: False)() for stream in (sys.stdin, sys.stderr)):
+            return False
+        print("1Password sign-in failed (a mistyped password or code?). Try again? [Y/n] ",
+              end="", file=sys.stderr, flush=True)
+        answer = sys.stdin.readline()
+        if not answer:
+            print("", file=sys.stderr)
+            return False
+        return answer.strip().lower() in ("", "y", "yes")
 
     def _add_op_account(self, op: str) -> bool:
         """Collect account selectors and a hidden Secret Key; let `op` prompt for password."""

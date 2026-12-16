@@ -55,8 +55,11 @@ def plan_for(profile: dict, platform: str) -> dict:
     return build_execution_plan(profile["id"], platform, config_ids, configs, config_sources)
 
 
+FIXTURE_PROFILES = Path(__file__).resolve().parent / "fixtures" / "profiles"
+
+
 def mack_profile() -> dict:
-    return json.loads((ROOT / "profiles" / "mack.json").read_text(encoding="utf-8"))
+    return json.loads((FIXTURE_PROFILES / "mack.json").read_text(encoding="utf-8"))
 
 
 TUNNEL_DEF = {
@@ -181,7 +184,7 @@ class PlanTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             payload = Path(temporary) / "payload"
             payload.mkdir()
-            build.copy_bundle_sources(payload, "mack", ROOT / "profiles" / "mack.json", "macos",
+            build.copy_bundle_sources(payload, "mack", FIXTURE_PROFILES / "mack.json", "macos",
                                       config_ids, configs, config_sources)
             for name in ("lib.sh", "tunnel-up.sh", "endpoint-switch.sh"):
                 self.assertTrue((payload / "platforms/macos/wireguard" / name).is_file(), name)

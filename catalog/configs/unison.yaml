@@ -33,6 +33,16 @@ configurations:
       kind: path-item
       directory: ~/.config/machineconfigs/bin
       requires: [shell.bash-loader]
+  # The operator's Unison profiles (.prf files and what they use), copied from
+  # the build machine's Z:\Documents\UnisonProfiles into %USERPROFILE%\.unison.
+  # Managed files: an edited copy is never replaced without consent, and other
+  # files in .unison (Unison's archives, logs) are never touched. Windows only,
+  # so profiles include it directly rather than through the `unison` group.
+  unison.profiles:
+    windows:
+      kind: unison-profiles
+      source: {type: external-file, root: documents, path: UnisonProfiles}
+      requires: [package.unison]
   unison.unattended:
     common:
       hub: storage

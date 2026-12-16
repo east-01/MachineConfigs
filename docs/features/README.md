@@ -3,7 +3,7 @@
 | Area | What you can configure |
 |---|---|
 | [Applications](applications.md) | Packages and app groups by platform |
-| [Desktop and system](desktop-and-system.md) | App pins, power settings, OneDrive, and WSL |
+| [Desktop and system](desktop-and-system.md) | App pins, power settings, app removal (including OneDrive), and WSL |
 | [Shells and scripts](shells-and-scripts.md) | Shell profiles, PATH, and managed commands |
 | [Access and networking](access-and-networking.md) | 1Password, SSH, SMB, WireGuard, and remote shutdown |
 | [File sync](file-sync.md) | Unison and its command wrapper |
@@ -34,8 +34,8 @@ Prerequisites are selected automatically. If a group includes an ID with no defi
 
 See the [runbooks](../runbooks.md) for build, dry-run, audit, and apply commands, and the [catalog specification](../specs/catalog-format.md) for authoring new entries.
 
-### Full Windows VM profile
+### Machine profiles
 
-[`winvm-full`](../../profiles/winvm-full.json) selects every configuration with a Windows catalog entry and targets the same `winvm` host as the standard profile. Select `--profile winvm-full` when building and `-Profile winvm-full` when running the bundle. Building requires the [external Unison wrapper source](file-sync.md). The full profile includes hardware-specific packages and configurations with manual prerequisites.
+[`winvm`](../../profiles/winvm.json), the testing VM, selects every configuration with a Windows catalog entry except the hardware apps it lists in `configuration_excludes` (kept in the catalog for physical machines). Select `--profile winvm` when building and `-Profile winvm` when running the bundle. Building requires the [external sources](file-sync.md) on the build machine (`Z:` mapped). It includes hardware-specific packages and configurations with manual prerequisites.
 
-[`winvm-lean`](../../profiles/winvm-lean.json) keeps the full profile's configuration features but limits packages to the `core`, `dev`, and `win-essentials` groups, for faster install testing.
+[`desktop`](../../profiles/desktop.json) is Ethan-Desktop: `winvm`'s setup plus the hardware apps installed there, with app removal turned off until its first run has been reviewed.

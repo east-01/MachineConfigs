@@ -56,7 +56,7 @@ class Adapter:
             if tuple(map(int, version.groups())) < (2, 52, 0):
                 return Result(MISSING, f"{hub}: Unison {version.group(0)} is older than 2.52.0; update manually")
             return Result(CONVERGED, f"{hub}: unattended SSH and Unison {version.group(0)} ready")
-        if kind in {"onepassword-session", "wireguard-path", "filevault-unattended-boot", "execution-policy"}:
+        if kind in {"onepassword-session", "wireguard-path", "filevault-unattended-boot"}:
             return self.probe_readiness(node)
         return self.probe_configuration(node)
 
@@ -90,7 +90,7 @@ class Adapter:
             return None
         if kind == "unison-hub-login":
             return None
-        if kind in {"onepassword-session", "wireguard-path", "filevault-unattended-boot", "execution-policy"}:
+        if kind in {"onepassword-session", "wireguard-path", "filevault-unattended-boot"}:
             return self.apply_readiness(node)
         return self.apply_configuration(node)
 

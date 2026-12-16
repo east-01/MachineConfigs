@@ -31,16 +31,18 @@ if absent. Use exact package IDs and the correct source; follow Store
 authorization prompts. This migration changes serialization, not the
 research date or evidence below.
 
+New on 2026-12-16 (`winget search`/`show` on Ethan-Desktop): `chatgpt-classic`, `claude`, `discord`, `opencode` (OpenCode's desktop app; the CLI is `Anomaly.OpenCode`) and `spotify` (the Store edition installed there, not winget's `Spotify.Spotify`).
+
 | Application ID | Provider | Exact package ID |
 |---|---|---|
-| `arduino-ide` | `winget` | `ArduinoSA.IDE.stable` |
 | `audacity` | `winget` | `Audacity.Audacity` |
 | `aws-cli` | `winget` | `Amazon.AWSCLI` |
 | `blender` | `winget` | `BlenderFoundation.Blender` |
-| `chrome` | `winget` | `Google.Chrome.EXE` |
+| `chatgpt-classic` | `winget-msstore` | `9NT1R1C2HH7J` |
+| `claude` | `winget` | `Anthropic.Claude` |
 | `cmake` | `winget` | `Kitware.CMake` |
-| `corsair-icue` | `winget` | `Corsair.iCUE.5` |
 | `creality-print` | `winget` | `Creality.CrealityPrint` |
+| `discord` | `winget` | `Discord.Discord` |
 | `docker-desktop` | `winget` | `Docker.DockerDesktop` |
 | `dotnet-sdk-8` | `winget` | `Microsoft.DotNet.SDK.8` |
 | `elgato-4k-capture-utility` | `winget` | `Elgato.4KCaptureUtility` |
@@ -49,25 +51,22 @@ research date or evidence below.
 | `firefox` | `winget` | `Mozilla.Firefox` |
 | `freecad` | `winget` | `FreeCAD.FreeCAD` |
 | `git` | `winget` | `Git.Git` |
-| `graphviz` | `winget` | `Graphviz.Graphviz` |
 | `helm` | `winget` | `Helm.Helm` |
 | `java-17` | `winget` | `Microsoft.OpenJDK.17` |
 | `logitech-ghub` | `winget` | `Logitech.GHUB` |
-| `logitech-options-plus` | `winget` | `Logitech.OptionsPlus` |
 | `miktex` | `winget` | `MiKTeX.MiKTeX` |
 | `minecraft-launcher` | `winget` | `Mojang.MinecraftLauncher` |
-| `minikube` | `winget` | `Kubernetes.minikube` |
 | `node-24` | `winget` | `OpenJS.NodeJS.24` |
 | `nvidia-control-panel` | `winget-msstore` | `9NF8H0H7WMLT` |
-| `nzxt-cam` | `winget` | `NZXT.CAM` |
 | `obsidian` | `winget` | `Obsidian.Obsidian` |
 | `onepassword` | `winget` | `AgileBits.1Password` |
 | `onepassword-cli` | `winget` | `AgileBits.1Password.CLI` |
-| `orcaslicer` | `winget` | `SoftFever.OrcaSlicer` |
+| `opencode` | `winget` | `Anomaly.OpenCode.Desktop` |
 | `prism-launcher` | `winget` | `PrismLauncher.PrismLauncher` |
 | `python-3.13` | `winget` | `Python.Python.3.13` |
 | `roblox` | `winget` | `Roblox.Roblox` |
 | `signalrgb` | `winget` | `WhirlwindFX.SignalRgb` |
+| `spotify` | `winget-msstore` | `9NCBCSZSJRSB` |
 | `steam` | `winget` | `Valve.Steam` |
 | `strawberry-perl` | `winget` | `StrawberryPerl.StrawberryPerl` |
 | `streamlabs` | `winget` | `Streamlabs.Streamlabs` |

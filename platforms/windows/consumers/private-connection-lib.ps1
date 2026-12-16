@@ -43,7 +43,8 @@ function Get-PrivateConnectionMatches([object[]]$Networks) {
             Profile = if ($matching.Count -eq 1) { $matching[0] } else { $null }
         })
     }
-    @($results)
+    # @() on a List[object] throws "Argument types do not match" in Windows PowerShell 5.1.
+    $results.ToArray()
 }
 
 function Get-PrivateConnectionUnmatched([object[]]$Matches) {

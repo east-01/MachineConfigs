@@ -19,9 +19,8 @@ Shell loaders preserve existing profiles and load selected snippets. These confi
 | `bash.example` | macOS, Linux | Adds the example Bash snippet. |
 | `shell.zsh-loader` | macOS | Loads selected Zsh snippets. |
 | `zsh.example` | macOS | Adds the example Zsh snippet. |
-| `shell.powershell-loader` | Windows | Loads selected PowerShell snippets. |
-| `powershell.execution-policy` | Windows | Advisory check that PowerShell allows profile scripts; resolve policy manually if needed. |
-| `windows.powershell-execution-policy` | Windows | Sets the current user's policy to `RemoteSigned`; selected by `windows-base`. Group Policy may prevent this. |
+| `shell.powershell-loader` | Windows | Loads selected PowerShell snippets. Requires `windows.powershell-execution-policy` and `windows.clear-apps` (OneDrive removal). |
+| `windows.powershell-execution-policy` | Windows | Sets the current user's policy to `RemoteSigned` so the managed profile loads; selected by `windows-base` and required by the PowerShell loader and snippets. Group Policy may prevent this. |
 | `powershell.base64-tools` | Windows | Encodes and decodes Base64. |
 | `powershell.bpexec` | Windows | Runs a child PowerShell process with a per-process execution-policy bypass. |
 | `powershell.file-editing` | Windows | Adds file-editing helpers. |

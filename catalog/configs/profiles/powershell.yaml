@@ -4,63 +4,57 @@ configurations:
     windows:
       source: {type: repo-file, path: windows/powershell/profile/base64-tools.ps1}
       kind: powershell-profile-snippet
-      requires: [powershell.execution-policy, shell.powershell-loader]
+      requires: [windows.powershell-execution-policy, shell.powershell-loader]
       order: 50
   powershell.bpexec:
     windows:
       source: {type: repo-file, path: windows/powershell/profile/bpexec.ps1}
       kind: powershell-profile-snippet
-      requires: [powershell.execution-policy, shell.powershell-loader]
+      requires: [windows.powershell-execution-policy, shell.powershell-loader]
       order: 30
-  # Advisory: with the Windows default policy (Restricted) PowerShell refuses
-  # to load the managed profile. Reported as a WARNING; never changed here.
-  powershell.execution-policy:
-    windows:
-      kind: execution-policy
-      advisory: true
-      requires: [windows.powershell-execution-policy]
   powershell.file-editing:
     windows:
       source: {type: repo-file, path: windows/powershell/profile/file-editing.ps1}
       kind: powershell-profile-snippet
-      requires: [powershell.execution-policy, shell.powershell-loader]
+      requires: [windows.powershell-execution-policy, shell.powershell-loader]
       order: 60
   powershell.history-tools:
     windows:
       source: {type: repo-file, path: windows/powershell/profile/history-tools.ps1}
       kind: powershell-profile-snippet
-      requires: [powershell.execution-policy, shell.powershell-loader]
+      requires: [windows.powershell-execution-policy, shell.powershell-loader]
       order: 20
   powershell.kubectl-tools:
     windows:
       source: {type: repo-file, path: windows/powershell/profile/kubectl-tools.ps1}
       kind: powershell-profile-snippet
-      requires: [powershell.execution-policy, shell.powershell-loader]
+      requires: [windows.powershell-execution-policy, shell.powershell-loader]
       order: 10
   powershell.terminal-tab-identity:
     windows:
       source: {type: repo-file, path: windows/powershell/profile/terminal-tab-identity.ps1}
       kind: powershell-profile-snippet
-      requires: [powershell.execution-policy, shell.powershell-loader]
+      requires: [windows.powershell-execution-policy, shell.powershell-loader]
       order: 81
   powershell.terminal-tab-identity-table:
     windows:
       source: {type: repo-file, path: windows/powershell/profile/terminal-tab-identity.table.ps1}
       kind: powershell-profile-snippet
-      requires: [powershell.execution-policy, shell.powershell-loader]
+      requires: [windows.powershell-execution-policy, shell.powershell-loader]
       order: 80
   powershell.watch:
     windows:
       source: {type: repo-file, path: windows/powershell/profile/watch.ps1}
       kind: powershell-profile-snippet
-      requires: [powershell.execution-policy, shell.powershell-loader]
+      requires: [windows.powershell-execution-policy, shell.powershell-loader]
       order: 40
   powershell.windows-path-tools:
     windows:
       source: {type: repo-file, path: windows/powershell/profile/windows-path-tools.ps1}
       kind: powershell-profile-snippet
-      requires: [powershell.execution-policy, shell.powershell-loader]
+      requires: [windows.powershell-execution-policy, shell.powershell-loader]
       order: 70
+  # Sets the current user's policy to RemoteSigned so the managed profile loads.
   windows.powershell-execution-policy:
     windows:
       kind: set-execution-policy

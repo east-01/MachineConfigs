@@ -155,8 +155,8 @@ case-insensitively.
   - `powershell.terminal-tab-identity`: `order: 81`. It doesn't declare a
     dependency on the table: both are always selected together, and the
     rules treat a missing table as empty (ADMIN prefix only).
-  - Both have kind `powershell-profile-snippet` and the
-    `powershell.execution-policy` readiness check, like their siblings.
+  - Both have kind `powershell-profile-snippet` and require
+    `windows.powershell-execution-policy`, like their siblings.
 - `catalog/groups/configurations.yaml`: both belong to
   `windows-powershell-workstation` and `windows-powershell-full-profile`.
   Each snippet also requires `shell.powershell-loader`; the loader's member

@@ -1,7 +1,8 @@
 """Package providers and catalog verification checks.
 
-Providers only install missing packages. They never upgrade, never remove and
-never touch software the plan does not name.
+Providers install missing packages and never upgrade. They remove a package
+only when `windows.clear-apps` asks them to (docs/specs/clear-apps.md); nothing
+else here touches software the plan does not name.
 """
 from __future__ import annotations
 
@@ -135,6 +136,9 @@ class Provider:
     def unmanaged(self, managed: Dict[str, set]) -> Optional[List[str]]:
         return None
 
+    def uninstall(self, provider: str, package: str) -> Result:
+        return Result(UNSUPPORTED, f"{provider} packages cannot be removed by MachineConfigs")
+
 
 class HomebrewProvider(Provider):
     names = ("homebrew-formula", "homebrew-cask")
@@ -263,6 +267,25 @@ class WingetProvider(Provider):
         reason = self.REASONS.get(code, "see winget's output above")
         return Result(FAILED, f"winget install failed ({package}): {reason} (0x{code:08X})")
 
+    # https://learn.microsoft.com/windows/package-manager/winget/returnCodes
+    UNINSTALLED_CODES = {
+        0x8A150014: "not installed",
+        0x8A150109: "removed; restart Windows to finish",
+    }
+
+    def uninstall(self, provider: str, package: str) -> Result:
+        print(f"    $ winget uninstall {package}", file=sys.stderr, flush=True)
+        # No --source: winget matches the installed app by the ID `winget list` shows.
+        code = self._interactive([
+            self._which("winget"), "uninstall", "--id", package, "--exact", "--silent",
+            "--accept-source-agreements", "--disable-interactivity"]) & 0xFFFFFFFF
+        if code == 0:
+            return Result(CONVERGED, "removed")
+        if code in self.UNINSTALLED_CODES:
+            return Result(CONVERGED, self.UNINSTALLED_CODES[code])
+        reason = self.REASONS.get(code, "see winget's output above")
+        return Result(FAILED, f"winget uninstall failed ({package}): {reason} (0x{code:08X})")
+
     def unmanaged(self, managed: Dict[str, set]) -> Optional[List[str]]:
         with tempfile.TemporaryDirectory(prefix="mcfg-winget-") as folder:
             output = os.path.join(folder, "export.json")
@@ -284,8 +307,10 @@ class ChocolateyProvider(Provider):
 
     def __init__(self, elevated_install: Callable[[str], Result],
                  capture: Capture = process.capture,
-                 which: Callable[[str], Optional[str]] = shutil.which) -> None:
+                 which: Callable[[str], Optional[str]] = shutil.which,
+                 elevated_uninstall: Optional[Callable[[str], Result]] = None) -> None:
         self._elevated_install = elevated_install
+        self._elevated_uninstall = elevated_uninstall
         self._capture = capture
         self._which = which
 
@@ -311,6 +336,13 @@ class ChocolateyProvider(Provider):
     def install(self, provider: str, package: str) -> Result:
         print(f"    $ choco install {package}", file=sys.stderr, flush=True)
         return self._elevated_install(package)
+
+    def uninstall(self, provider: str, package: str) -> Result:
+        if self._elevated_uninstall is None:
+            return super().uninstall(provider, package)
+        # Dependencies stay: a package such as rustdesk.install may serve another one.
+        print(f"    $ choco uninstall {package}", file=sys.stderr, flush=True)
+        return self._elevated_uninstall(package)
 
     def unmanaged(self, managed: Dict[str, set]) -> Optional[List[str]]:
         code, stdout = self._list()

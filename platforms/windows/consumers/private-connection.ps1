@@ -12,7 +12,9 @@ trap { Stop-Consumer 1 "Could not process ${ConfigId}: $($_.Exception.Message)" 
 
 try {
     $json = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($NetworksBase64))
-    $networks = @(ConvertFrom-Json -InputObject $json)
+    # foreach unrolls the array: in Windows PowerShell 5.1, ConvertFrom-Json emits it as
+    # one object, and @() around it nests it, which serializes as {"value": [...]}.
+    $networks = @(foreach ($network in (ConvertFrom-Json -InputObject $json)) { $network })
     if (-not $networks -or $networks.Count -eq 0) { throw 'no trusted networks were configured' }
 }
 catch { Stop-Consumer 2 'Invalid trusted-network configuration.' }
@@ -30,7 +32,7 @@ if ($Mode -eq 'verify') {
 }
 
 if ($public) {
-    $result = Invoke-Elevated 'private-connection' @{ Networks = @($networks) } `
+    $result = Invoke-Elevated 'private-connection' @{ Networks = $networks } `
         'Setting only the matched, profile-configured trusted networks to Private.'
     if ($result.Code -ne 0) { Stop-WithResult $result }
 }
