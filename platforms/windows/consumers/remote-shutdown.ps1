@@ -75,8 +75,7 @@ $keyHash = Get-TextHash $keyLine
 if (-not (Get-PendingState $keyHash)) { Stop-Consumer 0 "Verified ${ConfigId}: $summary; the 1Password key is unchanged." }
 
 $result = Invoke-Elevated 'remote-shutdown' @{
-    Account = $Account; AllowedFrom = $AllowedFrom; KeyLine = $keyLine
-    ServerConfig = $serverConfig; KeyFile = $keyFile; Marker = $marker
+    Key = $key.Key
 } 'Setting up remote shutdown over SSH.'
 if ($result.Code -eq 0) { Stop-Consumer 0 "Installed ${ConfigId}: $summary." }
 Stop-WithResult $result

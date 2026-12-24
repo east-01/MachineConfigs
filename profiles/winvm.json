@@ -23,6 +23,7 @@
     "homelab-administration",
     "kubernetes-infrastructure",
     "remote-access",
+    "ssh",
     "streaming-recording",
     "unison",
     "win-dev",
@@ -35,10 +36,14 @@
     "wireguard"
   ],
   "configuration_includes": [
+    "export.store",
+    "package.paintdotnet",
     "power.always-on",
     "power.remote-shutdown",
     "smb.storage",
-    "unison.profiles"
+    "unison.profiles",
+    "unison.reset-ready",
+    "unison.settings"
   ],
   "configuration_excludes": [
     "os.system-settings",
@@ -65,10 +70,10 @@
       "remove_dropped_packages": true
     },
     "unison.unattended": {
-      "hub": "talos"
+      "hub": "golth"
     },
     "ssh.identity": {
-      "mode": "import",
+      "mode": "existing",
       "source_path": "sshkeys/winvm",
       "comment": "mulle@winvm"
     },
@@ -90,6 +95,7 @@
         "package.anycubicslicernext", "package.creality-print"
       ]
     },
-    "wireguard.talos-tunnel": {"allowed_ips": ["10.8.0.0/24", "10.13.0.0/24"]}
+    "unison.settings": {"source_path": "unison/winvm/config.ini"},
+    "wireguard.talos-tunnel": {"allowed_ips": ["10.8.0.0/24", "10.13.0.0/24"], "export_path": "wireguard/winvm"}
   }
 }

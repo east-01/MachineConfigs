@@ -39,11 +39,12 @@ Operator decisions (2026-12-10):
 
 ## Elevation
 
-The runner is never started as administrator for a local run. Consumers verify without elevation. When an operation needs it, `Invoke-Elevated` (`consumers/lib.ps1`) starts `consumers/elevated.ps1` for that one operation:
+The runner is never started as administrator for a local run. Consumers verify without elevation and can't show UAC themselves. `Invoke-Elevated` (`consumers/lib.ps1`) sends a node and an operation to the run's [elevated helper](unattended-apply.md#elevated-helper), which takes every fixed argument from the approved plan:
 
-- **At the desktop:** one UAC prompt per operation.
-- **In an administrator's SSH session:** that session is already elevated and cannot show UAC, so the operation runs directly.
-- The request is a JSON file in a fresh temporary folder, and the outcome comes back the same way. **Neither ever holds a secret.** The WireGuard private key is created, used and forgotten inside the elevated process.
+- **At the desktop:** one UAC prompt at the start of the run.
+- **In an administrator's SSH session:** that session is already elevated and cannot show UAC, so operations run directly.
+- **Otherwise:** exit 6, reported SKIPPED. No prompt.
+- Secrets may cross the helper's pipe; they are never in argv, logs or temporary files.
 - UAC can be answered with a different administrator account. Per-user settings therefore name the target user's SID and never rely on `HKCU` in the elevated process.
 
 **Execution policy.** Windows clients default to `Restricted`, which blocks every script. The printed commands start PowerShell with `-ExecutionPolicy RemoteSigned` for that process only, and elevated children get the policy of the process that started them. The machine's policy is never changed.
@@ -56,6 +57,7 @@ The runner is never started as administrator for a local run. Consumers verify w
 
 - Probe: `winget list --id <id> --exact --source <source>`; `choco list --exact --limit-output` on version 2 or newer (version 1 searches the internet with that command, so `--local-only` is added there).
 - Install: `winget install … --no-upgrade`. Without that flag winget upgrades an installed package. Only missing packages are ever installed.
+- Upgrade: only an explicit [minimum_version](catalog-format.md#export-and-elevated-installs) permits `winget upgrade --id … --exact --source winget` for a detected older version. `windows-base` uses this for [Terminal tab resets](terminal-tab-identity.md#escape-sequences).
 - winget runs unelevated; an installer that needs administrator rights asks by itself. Chocolatey needs elevation, so each install is one elevated operation.
 - Exit codes are translated to a reason (licence not accepted, cancelled, restart needed). "Restart needed to finish" counts as installed, and the report says so.
 - Installers change `PATH` in the registry, which a running process doesn't see. The adapter re-reads it before each application probe, including the one that follows an install, so `git --version` works in the same run that installed Git.
@@ -199,7 +201,12 @@ Configuration `windows.wsl`, kind `wsl`: WSL 2 itself, without a Linux distribut
 
 ## First-time setup of a target
 
-Needed before the first delivery; see the runbook. A computer name equal to the profile's `hostname` and OpenSSH Server (for SCP). The native PowerShell preflight installs Python 3.13 with winget when Python 3.9+ is missing; dry-run and audit report the missing prerequisite without installing it. This applies to every Windows profile because the shared runner is Python-based.
+Needed before the first delivery; see the [Windows runbook](../runbook-windows.md). A computer name equal to the profile's `hostname` and OpenSSH Server (for SCP). The native PowerShell preflight installs Python 3.13 with winget when Python 3.9+ is missing; dry-run and audit report the missing prerequisite without installing it. This applies to every Windows profile because the shared runner is Python-based.
+
+`-Export` is the exception to the hostname check: it can run on the existing
+machine before a rebuild that will adopt a different profile hostname. The OS
+and architecture are still checked. Apply, audit, dry-run and other modes
+continue to require the profile hostname.
 
 ## Needs validation on the VM
 

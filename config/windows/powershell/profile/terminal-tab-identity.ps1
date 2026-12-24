@@ -1,9 +1,5 @@
-# Windows Terminal tab identity: an ADMIN prefix for elevated shells, a title
-# and color by directory, and by machine while `ssh` runs. Colors come from
-# terminal-tab-identity.table.ps1. See docs/specs/terminal-tab-identity.md.
-# Does nothing outside Windows Terminal or inside an inbound SSH session.
-
-# '#RRGGBB' -> 'rgb:rr/gg/bb' for OSC 4, or $null when not a valid color.
+# Windows Terminal: color by machine, local directory or SSH target in the title.
+# See docs/specs/terminal-tab-identity.md. Keep source ASCII for Windows PowerShell.
 function ConvertTo-TabColorSpec {
     param([string]$Color)
     if ($Color -match '^#([0-9A-Fa-f]{2})([0-9A-Fa-f]{2})([0-9A-Fa-f]{2})$') {
@@ -12,80 +8,43 @@ function ConvertTo-TabColorSpec {
     $null
 }
 
-# The Directories entry containing $Path (the longest one wins), as
-# @{ Title; Color }, or $null. A value is a color, or @{ Color; Title }.
-function Find-TabIdentityDirectory {
-    param($Directories, [string]$Path)
-    if (-not $Directories -or -not $Path) { return $null }
-    $Path = $Path.TrimEnd('\')
-    $best = $null
-    foreach ($key in @($Directories.Keys)) {
-        $root = ([string]$key).TrimEnd('\')
-        if (-not $root) { continue }
-        $inside = $Path -ieq $root -or
-            $Path.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase)
-        if ($inside -and (-not $best -or $root.Length -gt $best.Root.Length)) {
-            $best = @{ Root = $root; Value = $Directories[$key] }
-        }
-    }
-    if (-not $best) { return $null }
-    $value = $best.Value
-    if ($value -is [Collections.IDictionary]) {
-        $title = if ($value.Title) { [string]$value.Title } else { Split-Path -Leaf $best.Root }
-        return @{ Title = $title; Color = (ConvertTo-TabColorSpec $value.Color) }
-    }
-    @{ Title = (Split-Path -Leaf $best.Root); Color = (ConvertTo-TabColorSpec $value) }
-}
-
-# Pure: what the tab should show. Title or Color $null means Terminal's default.
-# An SSH machine wins over a directory, which wins over the admin color; an
-# elevated shell always keeps the title prefix.
 function Get-TabIdentity {
     param(
         $Table,
-        [bool]$Elevated,
         [string]$Machine,
         [string]$HostName,
-        [string]$Path
+        [switch]$Remote,
+        [string]$Path,
+        [string]$HomePath = $HOME
     )
-    if ($null -eq $Table) { $Table = @{} }
-    $admin = if ($Table.Admin) { $Table.Admin } else { @{} }
-    $prefix = if ($admin.Prefix) { [string]$admin.Prefix } else { 'ADMIN' }
-    $adminColor = if ($Elevated) { ConvertTo-TabColorSpec $admin.Color } else { $null }
-
-    if ($Machine) {
-        $color = $null
-        $machines = if ($Table.Machines) { $Table.Machines } else { @{} }
-        foreach ($candidate in @($Machine, $HostName)) {
-            if (-not $candidate) { continue }
-            foreach ($key in @($machines.Keys)) {
-                if ([string]$key -ieq $candidate) { $color = ConvertTo-TabColorSpec $machines[$key]; break }
-            }
-            if ($color) { break }
+    if (-not $Machine) { $Machine = 'unknown' }
+    $name = $Machine
+    $color = $null
+    foreach ($candidate in @($Machine, $HostName)) {
+        if (-not $candidate) { continue }
+        $key = if ($Table.Aliases -and $Table.Aliases[$candidate]) { $Table.Aliases[$candidate] } else { $candidate }
+        if ($Table.Machines -and $Table.Machines.ContainsKey($key)) {
+            $name = $key
+            $color = ConvertTo-TabColorSpec $Table.Machines[$key]
+            break
         }
-        if (-not $color -and $Table.Default) { $color = ConvertTo-TabColorSpec $Table.Default.Color }
-        if (-not $color) { $color = $adminColor }
-        $name = $Machine
-    } else {
-        $directory = Find-TabIdentityDirectory -Directories $Table.Directories -Path $Path
-        if (-not $directory) {
-            if (-not $Elevated) { return [pscustomobject]@{ Title = $null; Color = $null } }
-            return [pscustomobject]@{ Title = $prefix; Color = $adminColor }
-        }
-        $color = if ($directory.Color) { $directory.Color } else { $adminColor }
-        $name = $directory.Title
     }
-    $title = if ($Elevated) { "$prefix $([char]0x00B7) $name" } else { $name }
+    if (-not $color) { $color = ConvertTo-TabColorSpec $Table.Default.Color }
+    $title = $name.Substring(0, [Math]::Min(3, $name.Length)).ToUpperInvariant()
+    if ($Remote) {
+        $title = "$([char]0x2197) $title"
+    } elseif ($Path) {
+        $trimmed = $Path.TrimEnd('\')
+        $leaf = if ($trimmed -ieq $HomePath.TrimEnd('\')) { '~' }
+                elseif ($trimmed -match '^[a-z]:$') { $trimmed + '\' }
+                else { [IO.Path]::GetFileName($trimmed) }
+        if ($leaf) { $title += " $([char]0x00B7) $leaf" }
+    }
     [pscustomobject]@{ Title = $title; Color = $color }
 }
 
 function Test-TabIdentityTerminal {
     [bool]$env:WT_SESSION -and -not $env:SSH_CONNECTION -and -not [Console]::IsOutputRedirected
-}
-
-function Test-TabIdentityElevated {
-    $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
-    $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
 function Get-TabIdentityLocation {
@@ -94,38 +53,24 @@ function Get-TabIdentityLocation {
     $null
 }
 
-function Get-TabTitle { $Host.UI.RawUI.WindowTitle }
 function Set-TabTitle { param([string]$Title) $Host.UI.RawUI.WindowTitle = $Title }
 
-# OSC 4;264 sets the tab background; an empty spec resets it (OSC 104;264).
 function Set-TabColor {
     param([string]$Spec)
     $e = [char]27
     if ($Spec) { [Console]::Write("$e]4;264;$Spec$e\") } else { [Console]::Write("$e]104;264$e\") }
 }
 
-# Shows $Identity, sending only what changed since the last call. A $null
-# title restores the title the tab had before the first change.
 function Sync-TabIdentity {
     param($Identity)
     $last = $global:TabIdentityState
-    if ($null -eq $last) { $last = [pscustomobject]@{ Title = $null; Color = $null } }
-    if ([string]$Identity.Title -cne [string]$last.Title) {
-        if ($null -eq $last.Title -and $null -eq $global:TabIdentityBaseTitle) {
-            $global:TabIdentityBaseTitle = Get-TabTitle
-        }
-        $title = if ($null -ne $Identity.Title) { $Identity.Title } else { $global:TabIdentityBaseTitle }
-        Set-TabTitle $title
-    }
-    if ([string]$Identity.Color -cne [string]$last.Color) {
-        Set-TabColor ([string]$Identity.Color)
-    }
-    $global:TabIdentityState = [pscustomobject]@{ Title = $Identity.Title; Color = $Identity.Color }
+    if ($Identity.Title -cne $last.Title) { Set-TabTitle $Identity.Title }
+    if ($Identity.Color -cne $last.Color) { Set-TabColor $Identity.Color }
+    $global:TabIdentityState = $Identity
 }
 
 function Get-TabIdentityHere {
-    Get-TabIdentity -Table $global:TerminalTabIdentity -Elevated (Test-TabIdentityElevated) `
-        -Path (Get-TabIdentityLocation)
+    Get-TabIdentity -Table $global:TerminalTabIdentity -Machine $env:COMPUTERNAME -Path (Get-TabIdentityLocation)
 }
 
 # The SSH target as OpenSSH resolves it (alias and HostName), or $null.
@@ -152,7 +97,7 @@ function ssh {
     $global:LASTEXITCODE = $savedExit
     if (-not $target) { & $exe @args; return }
 
-    $remote = Get-TabIdentity -Table $global:TerminalTabIdentity -Elevated (Test-TabIdentityElevated) `
+    $remote = Get-TabIdentity -Table $global:TerminalTabIdentity -Remote `
         -Machine $target.Host -HostName $target.HostName
     try {
         Sync-TabIdentity $remote
@@ -162,8 +107,6 @@ function ssh {
     }
 }
 
-# Shows the identity for the current directory now, and after every command
-# by wrapping the existing prompt (which runs first, so it still sees $?).
 function Initialize-TabIdentity {
     if (-not (Test-TabIdentityTerminal)) { return }
     if ($null -eq $global:TabIdentityInnerPrompt) {

@@ -2,7 +2,7 @@
 # Install/verify WireGuard endpoint switching on Windows (the vendored
 # scheduled-task implementation in platforms/windows/wireguard).
 #   verify: unelevated and read-only.
-#   apply:  one elevated operation (UAC) that runs the vendored installer.
+#   apply:  one elevated operation that runs the vendored installer.
 # Exit-code contract: 0 converged, 2 usage, 4 missing (apply would fix),
 # 5 drift (apply refuses; review manually).
 [CmdletBinding()]
@@ -103,22 +103,9 @@ if ($Mode -eq 'verify') {
 if (-not $pending) { Stop-Consumer 0 "Verified endpoint switching for $TunnelName; nothing to change." }
 if ($pending -like 'no WireGuard tunnel service*') { Stop-Consumer 4 "Unresolved: $pending" }
 
-# One elevated operation: the vendored installer, with the catalog's values.
-$installer = Join-Path $bundleRoot 'Install-WireGuardEndpointTask.ps1'
-# A UAC child does not inherit this process's execution policy; pass it on.
-$arguments = ('-NoProfile -ExecutionPolicy ' + (Get-ExecutionPolicy) + ' -File "{0}" -TunnelName "{1}" -EndpointHostname "{2}" -Port {3} -LocalEndpoint "{4}" ' +
-    '-RemoteEndpoint "{5}" -ProbeAddress "{6}" -SwitchCooldownSeconds {7} -VerificationSeconds {8}') -f
-    $installer, $TunnelName, $EndpointHostname, $Port, $LocalEndpoint, $RemoteEndpoint, $ProbeAddress,
-    $CooldownSeconds, $VerificationSeconds
-$powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-Write-Host 'Installing WireGuard endpoint switching; approve the administrator (UAC) prompt if one appears.'
-$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-$elevated = ([Security.Principal.WindowsPrincipal]$identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-try {
-    # An administrator's SSH session is already elevated and cannot show UAC.
-    $start = if ($elevated) { @{ NoNewWindow = $true } } else { @{ Verb = 'RunAs' } }
-    $process = Start-Process -FilePath $powershell -ArgumentList $arguments @start -Wait -PassThru
-}
-catch { Stop-Consumer 4 "Unresolved: elevation was declined or failed ($($_.Exception.Message))." }
-if ($process.ExitCode -ne 0) { Stop-Consumer 1 "The endpoint-switch installer exited $($process.ExitCode)." }
+# One elevated operation: the vendored installer, with the plan's values. It
+# goes through the run's helper, so it shows no UAC prompt of its own.
+. (Join-Path $PSScriptRoot 'lib.ps1')
+$result = Invoke-Elevated 'endpoint-switch' @{} 'Installing WireGuard endpoint switching.'
+if ($result.Code -ne 0) { Stop-WithResult $result }
 Stop-Consumer 0 "Installed endpoint switching for $TunnelName. Sign out and back in to start the status notifier."

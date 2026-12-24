@@ -154,7 +154,7 @@ class ProcessTests(unittest.TestCase):
                 if kind == "package":
                     item.update(provider="homebrew-formula", package="git", reapply_on_failed=False)
                 (root / "execution-plan.json").write_text(json.dumps({
-                    "schema_version": 2, "profile": "test", "platform": "macos", "nodes": [item]}))
+                    "schema_version": 3, "profile": "test", "platform": "macos", "nodes": [item]}))
                 with self.subTest(kind=kind):
                     result = subprocess.run(
                         [sys.executable, "-c", script, str(ROOT / "platforms/shared"), str(root), kind],
@@ -544,7 +544,7 @@ class TraitAndReplacementTests(unittest.TestCase):
                 root = Path(folder)
                 item = node("ssh.config", replace_on_drift=True)
                 (root / "execution-plan.json").write_text(json.dumps({
-                    "schema_version": 2, "profile": "test", "platform": "macos", "nodes": [item]}))
+                    "schema_version": 3, "profile": "test", "platform": "macos", "nodes": [item]}))
                 out, err = io.StringIO(), Terminal()
                 adapter = FakeAdapter({"ssh.config": (DRIFT, "edited")})
                 with patch.object(cli.sys, "stdin", Terminal(answer)):
@@ -581,7 +581,7 @@ class PlanTests(unittest.TestCase):
     def test_load_plan_rejects_out_of_order_nodes(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "execution-plan.json"
-            path.write_text(json.dumps({"schema_version": 2, "nodes": [
+            path.write_text(json.dumps({"schema_version": 3, "nodes": [
                 node("ssh.b", ["package.a"]), node("package.a"),
             ]}), encoding="utf-8")
             with self.assertRaisesRegex(plan_module.PlanError, "not dependency-ordered"):
@@ -590,16 +590,16 @@ class PlanTests(unittest.TestCase):
     def test_schema_two_rejects_old_types_versions_and_malformed_dependencies(self):
         cases = [
             {"schema_version": 1, "nodes": []},
-            {"schema_version": 2, "nodes": [node("package.git", type="application")]},
-            {"schema_version": 2, "nodes": [{"id": "package.git", "kind": None}]},
-            {"schema_version": 2, "nodes": [node("package.git", depends_on="bad")]},
-            {"schema_version": 2, "nodes": [node("app:git")]},
-            {"schema_version": 2, "nodes": [node("ssh.config", replace_on_drift="yes")]},
-            {"schema_version": 2, "nodes": [node("package.git", target="winget@Git.Git")]},
-            {"schema_version": 2, "nodes": [node("ssh.config", args="not an argv list")]},
-            {"schema_version": 2, "nodes": [node("ssh.config", selected_via=42)]},
-            {"schema_version": 2, "nodes": [node("ssh.config", section=None)]},
-            {"schema_version": 2, "nodes": [{"id": "ssh.config", "kind": "ssh-config"}]},
+            {"schema_version": 3, "nodes": [node("package.git", type="application")]},
+            {"schema_version": 3, "nodes": [{"id": "package.git", "kind": None}]},
+            {"schema_version": 3, "nodes": [node("package.git", depends_on="bad")]},
+            {"schema_version": 3, "nodes": [node("app:git")]},
+            {"schema_version": 3, "nodes": [node("ssh.config", replace_on_drift="yes")]},
+            {"schema_version": 3, "nodes": [node("package.git", target="winget@Git.Git")]},
+            {"schema_version": 3, "nodes": [node("ssh.config", args="not an argv list")]},
+            {"schema_version": 3, "nodes": [node("ssh.config", selected_via=42)]},
+            {"schema_version": 3, "nodes": [node("ssh.config", section=None)]},
+            {"schema_version": 3, "nodes": [{"id": "ssh.config", "kind": "ssh-config"}]},
         ]
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "plan.json"
@@ -615,7 +615,7 @@ class CliTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         (self.root / "execution-plan.json").write_text(json.dumps({
-            "schema_version": 2, "profile": "mack", "platform": "macos",
+            "schema_version": 3, "profile": "mack", "platform": "macos",
             "nodes": [node("package.git", kind="package", section="Applications"),
                       node("ssh.config", ["package.git"])],
         }), encoding="utf-8")
@@ -664,7 +664,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(document["mode"], "audit")
         self.assertFalse(document["converged"])
         self.assertEqual(document["root_causes"], ["package.git"])
-        self.assertEqual(document["schema_version"], 4)
+        self.assertEqual(document["schema_version"], 5)
         self.assertEqual(document["nodes"][0]["kind"], "package")
         self.assertNotIn("type", document["nodes"][0])
         self.assertEqual(document["unmanaged"], ["formula jq"])
@@ -698,7 +698,7 @@ class CliTests(unittest.TestCase):
         document = json.loads(out)
         self.assertEqual(code, 0)
         self.assertTrue(document["converged"])
-        self.assertEqual(document["schema_version"], 4)
+        self.assertEqual(document["schema_version"], 5)
         self.assertEqual(document["root_causes"], [])
         self.assertEqual(document["manual_review"],
                          [{"id": "package.git", "detail": "installed; verify manually", "present": True}])
@@ -714,7 +714,7 @@ class CliTests(unittest.TestCase):
 
     def run_session_audit(self, typed, *args, tty=True, test_results=None):
         (self.root / "execution-plan.json").write_text(json.dumps({
-            "schema_version": 2, "profile": "mack", "platform": "macos",
+            "schema_version": 3, "profile": "mack", "platform": "macos",
             "nodes": [node("package.git"), node("package.firefox"),
                       node("onepassword.session", interactive=True, live_testable=True)],
         }), encoding="utf-8")

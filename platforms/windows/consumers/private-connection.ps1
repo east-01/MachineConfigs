@@ -31,8 +31,15 @@ if ($Mode -eq 'verify') {
     Stop-Consumer 0 "Verified all $($matches.Count) configured trusted networks are Private."
 }
 
+# Windows can take a few seconds to identify a network whose tunnel just came up.
+for ($attempt = 0; $unmatched -and $attempt -lt 10; $attempt++) {
+    Start-Sleep -Seconds 2
+    $matches = @(Get-PrivateConnectionMatches $networks)
+    $unmatched = @(Get-PrivateConnectionUnmatched $matches)
+    $public = @($matches | Where-Object { $_.Count -eq 1 -and $_.Profile.NetworkCategory -ne 'Private' })
+}
 if ($public) {
-    $result = Invoke-Elevated 'private-connection' @{ Networks = $networks } `
+    $result = Invoke-Elevated 'private-connection' @{} `
         'Setting only the matched, profile-configured trusted networks to Private.'
     if ($result.Code -ne 0) { Stop-WithResult $result }
 }

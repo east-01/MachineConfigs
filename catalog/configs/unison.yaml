@@ -43,12 +43,25 @@ configurations:
       kind: unison-profiles
       source: {type: external-file, root: documents, path: UnisonProfiles}
       requires: [package.unison]
+  # Before a reset: nothing spooled, and a recent last sync. --apply ignores it.
+  unison.reset-ready:
+    windows:
+      kind: unison-reset-ready
+      max_age_hours: 24
+  # unisonw's hand-written settings: installed from, and exported to, one path.
+  unison.settings:
+    windows:
+      kind: managed-file
+      source: {type: external-file, root: machine-secrets, path: unison/default/config.ini}
+      destination: '%APPDATA%\unisonw\config.ini'
+      export: {unique: true}
+      requires: [package.unison]
   unison.unattended:
     common:
-      hub: storage
+      hub: golth
     windows:
       kind: unison-hub-login
-      requires: [package.unison, ssh.config, ssh.agent]
+      requires: [package.unison, ssh.config, ssh.agent, ssh.known_hosts]
     macos:
       kind: unison-hub-login
       requires: [package.unison, ssh.config]

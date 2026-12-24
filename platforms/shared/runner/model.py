@@ -34,6 +34,7 @@ EXIT_USAGE = 2
 EXIT_UNSUPPORTED = 3
 EXIT_MISSING = 4
 EXIT_DRIFT = 5
+EXIT_SKIPPED = 6  # it needed approval or input that this run did not have
 
 
 @dataclass
@@ -98,4 +99,6 @@ def status_for_exit_code(code: int) -> str:
         return DRIFT
     if code == EXIT_UNSUPPORTED:
         return UNSUPPORTED
+    if code == EXIT_SKIPPED:
+        return SKIPPED
     return FAILED

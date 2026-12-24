@@ -17,7 +17,7 @@ tests and dry-runs do not replace validation on the target machines.
 
 ## First review on Mack
 
-See [the concise machine setup runbooks](docs/runbooks.md) for the Windows install steps (including what to save before a reset), the Mack deployment steps, and Linux support status.
+See the machine setup runbooks: [Windows](docs/runbook-windows.md) for the install steps (including what to save before a reset) and [Mac](docs/runbook-mac.md) for the Mack deployment steps. No Linux machine profile exists; Linux bundles support Bash profile snippets only, and applications, SSH, WireGuard, SMB and power settings report UNSUPPORTED.
 
 Build the Mack distribution locally. On Windows, the PowerShell wrapper prepares the Python environment:
 
@@ -25,7 +25,13 @@ Build the Mack distribution locally. On Windows, the PowerShell wrapper prepares
 .\Build-Distribution.ps1 -Profile mack
 ```
 
-Double-click `Build-Distribution.ps1` on Windows to set up the local Python environment and open the interactive menus. The build prompts for a profile if `--profile` was not provided, then offers the current version, a major/minor/patch bump, or a custom target version. After the archive is created, press Enter to finish, `u` to copy it to a selected USB volume, or `s` to copy it to a configured SSH target.
+Double-click `Build-Distribution.ps1` on Windows to set up the local Python environment and open the interactive menus. The build prompts for a profile if `--profile` was not provided, then offers the current version, a major/minor/patch bump, or a custom target version. Choose Enter to finish, `u` for USB, `s` for SCP, or `l` for LOCAL.
+
+To install the bundle on the build machine, use `.\Build-Distribution.ps1 -Profile laptop -Delivery local` (Python: `--delivery local`). Choose the profile matching this computer. LOCAL installs the runner and its files under the current user's `~/mcfg`, retains any previous directory as `~/mcfg.previous-*`, and leaves configuration for a separate run.
+
+If a share is slow or disconnected, use `.\Build-Distribution.ps1 -Profile laptop -Delivery local -Offline` (Python: `--offline`) to skip all external payloads without probing their folders. The PowerShell launcher needs the pinned dependencies installed locally.
+
+To keep reachable sources, choose `retry`, `partial`, or `cancel` (default) during review. `-AllowPartial` (`--allow-partial`) explicitly permits a partial build after probing the folders. Missing configurations stay unresolved and existing settings are preserved. **Reconnect and rebuild without either flag before a reset.** See [partial builds](docs/specs/distribution-pipeline.md#partial-builds).
 
 Python can also be invoked directly after preparing the build environment:
 

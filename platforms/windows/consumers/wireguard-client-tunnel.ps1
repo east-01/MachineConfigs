@@ -15,7 +15,9 @@ param(
     [Parameter(Mandatory = $true)][ValidateRange(0, 65535)][int]$Keepalive,
     [Parameter(Mandatory = $true)][string]$Vault,
     [Parameter(Mandatory = $true)][string]$Item,
-    [Parameter(Mandatory = $true)][string]$Field
+    [Parameter(Mandatory = $true)][string]$Field,
+    # The bundle folder that holds an exported record and key, if there is one.
+    [string]$Restore = ''
 )
 . (Join-Path $PSScriptRoot 'lib.ps1')
 . (Join-Path $PSScriptRoot 'wireguard-lib.ps1')
@@ -49,10 +51,61 @@ if (-not $pending) {
     Stop-Consumer 0 "Verified $TunnelName tunnel: settings match and its automatic service is running; enrolled key $($client.public_key.Substring(0, 8))... (private key not read)."
 }
 if (-not (Test-Path -LiteralPath (Join-Path $WireGuardRoot 'wireguard.exe'))) { Stop-Consumer 4 'Unresolved: WireGuard for Windows is not installed.' }
-# A public key, so it may pass through the request file.
+function Invoke-Tunnel([hashtable]$Values, [string]$Why) {
+    $outcome = Invoke-Elevated 'wireguard-tunnel' $Values $Why
+    if ($outcome.Code -ne 0) { Stop-WithResult $outcome }
+    $outcome
+}
+
+$exported = $false
+if (-not $client -and $Restore) {
+    $recordFile = Join-Path $Restore "$TunnelName.client.json"
+    if (Test-Path -LiteralPath $Restore -PathType Container) {
+        $saved = Read-JsonFile $recordFile
+        $keys = @(Get-ChildItem -LiteralPath $Restore -File | Where-Object { $_.Name -ne "$TunnelName.client.json" })
+        if (-not $saved -and -not $keys) { $saved = $null }
+        elseif (-not $saved -or $keys.Count -ne 1 -or [string]$saved.public_key -notmatch $WireGuardKey -or
+            (Invoke-Wg 'pubkey' ([IO.File]::ReadAllText($keys[0].FullName).Trim() + "`n")) -cne [string]$saved.public_key) {
+            Stop-Consumer 1 "The exported $TunnelName record and key do not match; nothing was changed."
+        }
+        $exported = [bool]$saved
+    }
+}
+
+# A public key, so it may pass through a request.
 $serverKey = (Read-OpValue "op://$Vault/$Item/$Field" 'the WireGuard server public key').Trim()
 if ($serverKey -notmatch $WireGuardKey) { Stop-Consumer 4 'Unresolved: the 1Password value is not a WireGuard public key.' }
-Stop-WithResult (Invoke-Elevated 'wireguard-tunnel' @{
-        Tunnel = $TunnelName; EndpointHost = $EndpointHost; EndpointPort = $EndpointPort
-        AllowedIPs = $AllowedIPs; Keepalive = $Keepalive; ServerKey = $serverKey
-    } "Setting up the $TunnelName tunnel; the questions appear in the administrator window.")
+
+if ($exported) {
+    # The helper takes the key from the approved bundle, not from this request.
+    $result = Invoke-Tunnel @{ Action = 'restore'; ServerKey = $serverKey } "Restoring the $TunnelName tunnel from its export."
+    Stop-Consumer 0 "Restored: $($result.Message)"
+}
+# The questions are asked here, unelevated: the helper never prompts.
+if (-not $client) {
+    $prepared = Invoke-Tunnel @{ Action = 'prepare' } "Generating a client key for $TunnelName."
+    $publicKey = [string]$prepared.Data.PublicKey
+    Write-Host "`nRegister this client public key on the WireGuard server:`n$publicKey`n"
+    while ($true) {
+        $address = ([string](Read-Host "This client's assigned tunnel address (CIDR, e.g. 10.8.0.23/32; empty to stop)")).Trim()
+        if ($address -match $WireGuardCidr) { break }
+        if (-not $address) { Stop-Consumer 4 'Unresolved: no client address was given; nothing was saved, and the key shown is discarded.' }
+        Write-Host 'That is not IPv4 CIDR notation, for example 10.8.0.23/32.'
+    }
+    $null = Invoke-Tunnel @{ Action = 'enroll'; ServerKey = $serverKey; Address = $address } "Saving the $TunnelName tunnel."
+}
+elseif ($current -ne $desired) {
+    $result = Invoke-Tunnel @{ Action = 'update'; ServerKey = $serverKey } "Updating the $TunnelName peer settings."
+    Stop-Consumer 0 $result.Message
+}
+else { $publicKey = [string]$client.public_key }
+
+if (-not $service) {
+    if ($client) { Write-Host "`nThis client's public key:`n$publicKey`n" }
+    $answer = Read-Host "Has the server registered this key? Bring $TunnelName up now and at every boot? [y/N]"
+    if ($answer -notmatch '^(y|yes)$') {
+        Stop-Consumer 4 "Unresolved: $TunnelName is saved but not activated; run --apply again after registering the key."
+    }
+}
+$result = Invoke-Tunnel @{ Action = 'activate' } "Bringing the $TunnelName tunnel up."
+Stop-Consumer 0 $result.Message

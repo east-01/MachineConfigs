@@ -5,6 +5,7 @@ configurations:
       kind: package
       provider: winget
       package: Amazon.AWSCLI
+      elevated_install: true
       verify: {command: 'aws --version', evidence: 'https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html'}
     macos:
       kind: package
@@ -21,12 +22,14 @@ configurations:
       kind: package
       provider: winget
       package: Chocolatey.Chocolatey
+      elevated_install: true
       verify: {command: 'choco --version', evidence: 'https://docs.chocolatey.org/en-us/choco/commands/version/'}
   package.cmake:
     windows:
       kind: package
       provider: winget
       package: Kitware.CMake
+      elevated_install: true
       verify: {command: 'cmake --version', evidence: 'https://cmake.org/download/'}
     macos:
       kind: package
@@ -43,6 +46,8 @@ configurations:
       kind: package
       provider: winget
       package: Docker.DockerDesktop
+      elevated_install: true
+      install_timeout_minutes: 90
       requires: [windows.wsl]
       verify:
         files:
@@ -64,6 +69,7 @@ configurations:
       kind: package
       provider: winget
       package: Microsoft.DotNet.SDK.8
+      elevated_install: true
       verify:
         files: ['%ProgramFiles%\dotnet\sdk\8.*\dotnet.dll']
         note: Path seen on Windows 11 build 26200 on 2026-12-10.
@@ -86,6 +92,7 @@ configurations:
       kind: package
       provider: winget
       package: Git.Git
+      elevated_install: true
       verify: {command: 'git --version', evidence: 'https://git-scm.com/install/windows'}
     macos:
       kind: package
@@ -97,6 +104,12 @@ configurations:
       provider: apt
       package: git
       verify: {command: 'git --version', evidence: 'https://git-scm.com/install/'}
+  package.gnupg:
+    linux:
+      kind: package
+      provider: apt
+      package: gnupg
+      verify: {command: 'gpg --version', evidence: 'https://packages.ubuntu.com/noble/gnupg'}
   package.helm:
     windows:
       kind: package
@@ -118,6 +131,7 @@ configurations:
       kind: package
       provider: winget
       package: Microsoft.OpenJDK.17
+      elevated_install: true
       verify: {command: 'javac --version', evidence: 'https://learn.microsoft.com/en-us/java/openjdk/download'}
     macos:
       kind: package
@@ -134,6 +148,7 @@ configurations:
       kind: package
       provider: winget
       package: OpenJS.NodeJS.24
+      elevated_install: true
       verify: {command: 'node --version', evidence: 'https://nodejs.org/en/download/package-manager/all'}
     macos:
       kind: package
@@ -145,6 +160,12 @@ configurations:
       provider: homebrew-formula
       package: node@24
       verify: {command: 'node --version', evidence: 'https://nodejs.org/en/download/package-manager/all'}
+  package.openssh-client:
+    linux:
+      kind: package
+      provider: apt
+      package: openssh-client
+      verify: {command: 'ssh -V', evidence: 'https://packages.ubuntu.com/noble/openssh-client'}
   package.python-3.13:
     windows:
       kind: package
@@ -161,11 +182,37 @@ configurations:
       provider: homebrew-formula
       package: python@3.13
       verify: {command: 'python3.13 --version', evidence: 'https://www.python.org/downloads/'}
+  package.python3:
+    linux:
+      kind: package
+      provider: apt
+      package: python3
+      minimum_version: "3.8"
+      verify: {command: 'python3 --version', evidence: 'https://packages.ubuntu.com/noble/python3'}
+  package.restic:
+    linux:
+      kind: package
+      provider: apt
+      package: restic
+      minimum_version: "0.14"
+      verify: {command: 'restic version', evidence: 'https://packages.ubuntu.com/noble/restic',
+               note: Ubuntu 24.04 publishes Restic 0.16.4. The ServerBackups contract requires 0.14 or newer; verify this on older distributions.}
+  package.samba-common-bin:
+    linux:
+      kind: package
+      provider: apt
+      package: samba-common-bin
+      verify:
+        command: 'pdbedit --help'
+        files: [/usr/bin/pdbedit]
+        evidence: 'https://packages.ubuntu.com/noble/samba-common-bin'
+        note: APT verifies the samba-common-bin package state; pdbedit --help and the executable path are read-only availability probes.
   package.strawberry-perl:
     windows:
       kind: package
       provider: winget
       package: StrawberryPerl.StrawberryPerl
+      elevated_install: true
       verify:
         files: ['C:\Strawberry\perl\bin\perl.exe']
         note: Path seen on Windows 11 build 26200 on 2026-12-10.
@@ -174,6 +221,8 @@ configurations:
       kind: package
       provider: winget
       package: astral-sh.uv
+      # winget would pull the runtime in by itself, with a UAC prompt of its own.
+      requires: [package.vcredist-x64]
       verify: {command: 'uv --version', evidence: 'https://docs.astral.sh/uv/getting-started/installation/'}
     macos:
       kind: package
@@ -185,11 +234,22 @@ configurations:
       provider: homebrew-formula
       package: uv
       verify: {command: 'uv --version', evidence: 'https://docs.astral.sh/uv/getting-started/installation/'}
+  package.vcredist-x64:
+    windows:
+      kind: package
+      provider: winget
+      package: Microsoft.VCRedist.2015+.x64
+      elevated_install: true
+      verify:
+        files: ['C:\Windows\System32\vcruntime140.dll']
+        note: Path seen on Windows 11 build 26200 on 2026-12-16.
   package.visual-studio-build-tools:
     windows:
       kind: package
       provider: winget
       package: Microsoft.VisualStudio.2022.BuildTools
+      elevated_install: true
+      install_timeout_minutes: 180
       verify:
         files: ['%ProgramFiles(x86)%\Microsoft Visual Studio\2022\BuildTools\Common7\Tools\VsDevCmd.bat']
         note: Path seen on Windows 11 build 26200 on 2026-12-10.
@@ -213,3 +273,12 @@ configurations:
       provider: manual
       url: https://code.visualstudio.com/download
       verify: {command: 'code --version', evidence: 'https://code.visualstudio.com/docs/setup/'}
+  package.windows-terminal:
+    windows:
+      kind: package
+      provider: winget
+      package: Microsoft.WindowsTerminal
+      minimum_version: '1.22.11141.0'
+      verify:
+        command: winget list --id Microsoft.WindowsTerminal --exact --source winget
+        evidence: https://github.com/microsoft/terminal/releases/tag/v1.22.11141.0

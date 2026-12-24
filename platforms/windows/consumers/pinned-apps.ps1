@@ -64,7 +64,7 @@ if (Test-Path -LiteralPath $userPins) {
     Copy-Item -LiteralPath $userPins -Destination (Join-Path $backup 'taskbar') -Recurse
 }
 
-$result = Invoke-Elevated 'pinned-apps' @{ Sid = $sid; Pins = $raw } 'Setting the taskbar and Start layout.'
+$result = Invoke-Elevated 'pinned-apps' @{} 'Setting the taskbar and Start layout.'
 if ($result.Code -ne 0) { Stop-WithResult $result }
 if ($backup) {
     Stop-Consumer 0 "Set the layout for: $($surfaces -join ', '). Sign out and back in to see it. Previous taskbar pin files are saved in $backup; the Start layout was not backed up."

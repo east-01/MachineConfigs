@@ -1,0 +1,9 @@
+schema_version: 1
+# Pre-reset export (docs/specs/export.md). A profile turns exporting on by
+# selecting export.store; each configuration's `export:` block says what is
+# saved. --apply ignores both this check and the export side of those blocks.
+configurations:
+  export.store:
+    windows:
+      kind: export-store
+      requires: [smb.storage]

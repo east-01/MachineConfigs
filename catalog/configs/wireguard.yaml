@@ -28,7 +28,7 @@ configurations:
       # peer-state snapshot, so the daemon must be installed first.
       requires: [package.wireguard-tools, wireguard.talos-tunnel, wireguard.endpoint-switch]
       target:
-        host: 10.13.0.10
+        host: 10.13.0.12
         tcp_port: 445
       handshake_max_age_seconds: 180
     windows:
@@ -36,7 +36,7 @@ configurations:
       tunnel: wireguard.talos-tunnel
       requires: [package.wireguard, wireguard.talos-tunnel]
       target:
-        host: 10.13.0.10
+        host: 10.13.0.12
         tcp_port: 445
   wireguard.talos-tunnel:
     common:
@@ -63,5 +63,15 @@ configurations:
         item: wireguard_server
         field: public_key
       requires: [onepassword.session, package.wireguard]
+      # This machine's key and address, saved before a reset and restored by
+      # enrollment. The source above is the server's key, so export names its
+      # own folder. Each exporting profile sets export_path.
+      export:
+        unique: true
+        root: machine-secrets
+        path: wireguard/default
+        from: '%ProgramData%\MachineConfigs\wireguard'
+        files: [TalosVPN.client.json]
+        private_key: TalosVPN.key
     linux:
       kind: wireguard-client-tunnel

@@ -7,6 +7,7 @@ import sys
 from collections import Counter
 from typing import Dict, List, Optional, Sequence
 
+from . import exporting
 from .model import (
     BLOCKED, CONVERGED, DRIFT, FAILED, MANUAL, MISSING, PLANNED, SATISFIED,
     SKIPPED, STATUSES, UNSUPPORTED, WARNING, CONVERGED_STATES, NodeReport,
@@ -14,7 +15,8 @@ from .model import (
 
 # 2: MANUAL items no longer block `converged`; they are listed in `manual_review`.
 # 3: checks an audit left untested (`waived`) do not either; they are in `skipped`.
-REPORT_SCHEMA_VERSION = 4
+# 5: the `export` mode, the `exports` section and `left_for_you`.
+REPORT_SCHEMA_VERSION = 5
 SECTIONS = (
     "Applications",
     "Readiness checks",
@@ -62,9 +64,33 @@ def root_causes(reports: Sequence[NodeReport]) -> List[NodeReport]:
             and report.status not in (BLOCKED, PLANNED, MANUAL)]
 
 
+LEFT_GROUPS = ("Restart and run again", "At the machine", "On another machine")
+
+
+def left_for_you(reports: Sequence[NodeReport]) -> List[dict]:
+    """After an apply: what only a person can do, grouped by where."""
+    items = []
+    for report in reports:
+        if report.status not in SATISFIED and "restart windows" in report.detail.lower():
+            group, detail = LEFT_GROUPS[0], report.detail
+        elif report.status in (SKIPPED, MANUAL):
+            group, detail = LEFT_GROUPS[1], report.detail
+        elif report.node.get("manual_step") and report.status not in SATISFIED and report.status != BLOCKED:
+            group, detail = LEFT_GROUPS[2], report.node["manual_step"]
+        elif (report.node.get("follow_up") and report.status in SATISFIED
+              and report.action not in ("", "already in place")):
+            group, detail = LEFT_GROUPS[2], report.node["follow_up"]
+        else:
+            continue
+        items.append({"group": group, "id": report.id, "detail": detail})
+    return items
+
+
 def build_document(mode: str, plan: dict, reports: Sequence[NodeReport],
                    facts: Dict[str, str], bundle: Dict[str, object],
-                   unmanaged: Optional[List[str]], generated_at: str) -> dict:
+                   unmanaged: Optional[List[str]], generated_at: str,
+                   exports: Optional[Sequence[NodeReport]] = None, partial: bool = False) -> dict:
+    safe = exporting.safe_to_reset(exports) if exports is not None else None
     counts = Counter(report.status for report in reports)
     return {
         "schema_version": REPORT_SCHEMA_VERSION,
@@ -74,7 +100,15 @@ def build_document(mode: str, plan: dict, reports: Sequence[NodeReport],
         "generated_at_utc": generated_at,
         "bundle": bundle,
         "host": facts,
-        "converged": is_converged(reports) if mode != "dry-run" else None,
+        "converged": (None if mode == "dry-run" else bool(safe) if mode == "export"
+                      else is_converged(reports)),
+        "exports": None if exports is None else {
+            "items": [report.as_dict() for report in exports],
+            "partial": partial,
+            # A run limited with --only cannot vouch for the whole machine.
+            "safe_to_reset": None if partial and safe else safe,
+        },
+        "left_for_you": left_for_you(reports) if mode == "apply" else [],
         "summary": {status: counts[status] for status in STATUSES if counts[status]},
         "nodes": [report.as_dict() for report in reports],
         "root_causes": [report.id for report in root_causes(reports)],
@@ -95,7 +129,8 @@ def _use_color(stream) -> bool:
     return hasattr(stream, "isatty") and stream.isatty() and not os.environ.get("NO_COLOR")
 
 
-def render_text(document: dict, reports: Sequence[NodeReport], color: Optional[bool] = None) -> str:
+def render_text(document: dict, reports: Sequence[NodeReport], color: Optional[bool] = None,
+                exports: Optional[Sequence[NodeReport]] = None) -> str:
     color = _use_color(sys.stdout) if color is None else color
 
     def paint(status: str) -> str:
@@ -103,7 +138,7 @@ def render_text(document: dict, reports: Sequence[NodeReport], color: Optional[b
         return f"\033[{_COLORS.get(status, '0')}m{label}\033[0m" if color else label
 
     mode = document["mode"]
-    title = {"dry-run": "Execution plan", "audit": "Audit", "apply": "Apply"}.get(mode, mode)
+    title = {"dry-run": "Execution plan", "audit": "Audit", "apply": "Apply", "export": "Export"}.get(mode, mode)
     bundle = document.get("bundle") or {}
     host = document.get("host") or {}
     lines = [
@@ -119,7 +154,7 @@ def render_text(document: dict, reports: Sequence[NodeReport], color: Optional[b
         lines.append("Host: " + "  ".join(f"{key} {value}" for key, value in host.items() if value))
     lines.extend([f"Generated: {document.get('generated_at_utc')}", ""])
     width = max((len(report.id) for report in reports), default=10) + 2
-    show_action = mode == "apply"
+    show_action = mode in ("apply", "export")
     if mode == "dry-run":
         # Show the real execution order, with each node's prerequisites.
         lines.append("Execution order (each step runs only after its prerequisites are satisfied)")
@@ -143,6 +178,13 @@ def render_text(document: dict, reports: Sequence[NodeReport], color: Optional[b
             if show_action and report.action:
                 detail += f"  [{report.action}]"
             lines.append(f"  {paint(report.status)} {report.id:<{width}} {detail}".rstrip())
+        lines.append("")
+
+    if mode == "audit" and exports is not None:
+        lines.append("Exports (what a reinstall can't recreate; not part of this audit's result)")
+        for item in exports:
+            lines.append(f"  {paint(item.status)} {item.id:<{width}} {item.detail}".rstrip())
+        lines.extend(f"  {line}" for line in safe_lines(document, exports))
         lines.append("")
 
     causes = root_causes(reports)
@@ -170,6 +212,18 @@ def render_text(document: dict, reports: Sequence[NodeReport], color: Optional[b
             lines.append("Warnings (advisory; nothing is blocked)")
             lines.extend(f"  - {report.id}: {report.detail}" for report in advisories)
             lines.append("")
+        left = document.get("left_for_you") or []
+        if left:
+            lines.append("Left for you")
+            for group in LEFT_GROUPS:
+                members = [item for item in left if item["group"] == group]
+                if members:
+                    lines.append(f"  {group}:")
+                    lines.extend(f"    - {item['id']}: {item['detail']}" for item in members)
+            if any(item["group"] == LEFT_GROUPS[0] for item in left):
+                lines.append("  Restart Windows, then run the Finish MachineConfigs setup launcher.")
+            lines.append("")
+    if mode not in ("dry-run", "export"):
         unmanaged = document.get("unmanaged")
         lines.append("Unmanaged on this machine (informational; never changed)")
         if unmanaged is None:
@@ -184,6 +238,8 @@ def render_text(document: dict, reports: Sequence[NodeReport], color: Optional[b
     lines.append("Summary: " + ", ".join(f"{count} {status}" for status, count in summary.items()))
     if mode == "dry-run":
         lines.append("Dry run only: nothing was probed, retrieved or changed.")
+    elif mode == "export":
+        lines.extend(safe_lines(document, exports or []))
     elif document.get("converged"):
         notes = []
         untested_count = len(document.get("skipped") or [])
@@ -202,3 +258,19 @@ def render_text(document: dict, reports: Sequence[NodeReport], color: Optional[b
     else:
         lines.append("Result: NOT CONVERGED. See 'Needs attention' above.")
     return "\n".join(lines)
+
+
+def safe_lines(document: dict, exports: Sequence[NodeReport]) -> List[str]:
+    """The "safe to reset" verdict, and what it does not cover."""
+    verdict = document["exports"]["safe_to_reset"]
+    if verdict is None:
+        return ["Safe to reset: not judged; --only limited this run."]
+    if not verdict:
+        failing = ", ".join(item.id for item in exports if item.status not in SATISFIED)
+        return [f"Safe to reset: no ({failing or 'nothing was checked'})."]
+    lines = ["Safe to reset: yes, for the items above."]
+    cautions = [item.id for item in exports if item.status == WARNING]
+    if cautions:
+        lines.append(f"Read the warnings first: {', '.join(cautions)}.")
+    lines.append("Not covered: your own files, WSL distributions and VM snapshots.")
+    return lines

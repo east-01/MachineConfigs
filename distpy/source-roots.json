@@ -8,6 +8,27 @@
         "documents": "Z:\\Documents",
         "wallpapers": "Z:\\Pictures\\Wallpapers"
       }
+    },
+    "Ethan-Laptop": {
+      "roots": {
+        "scripts": "Z:\\Prog\\Scripts",
+        "machine-secrets": "Z:\\Documents\\MachineSecrets",
+        "documents": "Z:\\Documents",
+        "wallpapers": "Z:\\Pictures\\Wallpapers"
+      }
+    },
+    "Ethan-Mini": {
+      "roots": {
+        "scripts": "Z:\\Prog\\Scripts",
+        "machine-secrets": "Z:\\Documents\\MachineSecrets",
+        "documents": "Z:\\Documents",
+        "wallpapers": "Z:\\Pictures\\Wallpapers"
+      }
+    },
+    "winvm": {
+      "roots": {
+        "machine-secrets": "Z:\\Documents\\MachineSecrets"
+      }
     }
   }
 }

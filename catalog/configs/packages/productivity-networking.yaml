@@ -8,6 +8,7 @@ configurations:
       kind: package
       provider: winget
       package: Mozilla.Firefox
+      elevated_install: true
       launch: aumid@308046B0AF4A39CB
       verify:
         files: ['%ProgramFiles%\Mozilla Firefox\firefox.exe']
@@ -70,10 +71,24 @@ configurations:
       verify: {command: 'op --version', evidence: 'https://developer.1password.com/docs/cli/get-started/'}
     linux:
       kind: package
-      provider: manual
-      url: https://developer.1password.com/docs/cli/get-started/
-      requires: [package.onepassword]
+      provider: apt
+      package: 1password-cli
+      requires: [package.gnupg]
       verify: {command: 'op --version', evidence: 'https://developer.1password.com/docs/cli/get-started/'}
+  package.localsend:
+    windows:
+      kind: package
+      provider: winget
+      package: LocalSend.LocalSend
+      verify:
+        files: ['%LOCALAPPDATA%\Programs\LocalSend\localsend_app.exe']
+        note: User-scope install path from the WinGet manifest; executable name from the upstream Windows installer.
+        evidence: https://github.com/microsoft/winget-pkgs/tree/master/manifests/l/LocalSend/LocalSend
+    macos:
+      kind: package
+      provider: homebrew-cask
+      package: localsend
+      verify: {files: ['/Applications/LocalSend.app'], evidence: 'https://formulae.brew.sh/cask/localsend'}
   package.rustdesk:
     windows:
       kind: package
@@ -96,6 +111,7 @@ configurations:
       kind: package
       provider: winget
       package: WireGuard.WireGuard
+      elevated_install: true
       verify: {command: 'wg --version', evidence: 'https://www.wireguard.com/install/'}
     macos:
       kind: package
@@ -123,6 +139,7 @@ configurations:
       kind: package
       provider: winget
       package: WiresharkFoundation.Wireshark
+      elevated_install: true
       verify:
         files: ['%ProgramFiles%\Wireshark\Wireshark.exe']
         note: Path seen on Windows 11 build 26200 on 2026-12-10. The installer does not add tshark to PATH.

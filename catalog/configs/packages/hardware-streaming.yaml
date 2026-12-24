@@ -4,12 +4,12 @@ configurations:
     windows: {kind: package, provider: manual, url: 'https://www.amd.com/en/support/download/drivers.html'}
     linux: {kind: package, provider: manual, url: 'https://www.amd.com/en/support/download/linux-drivers.html'}
   package.elgato-4k-capture-utility:
-    windows: {kind: package, provider: winget, package: Elgato.4KCaptureUtility}
+    windows: {kind: package, provider: winget, package: Elgato.4KCaptureUtility, elevated_install: true}
   package.elgato-stream-deck:
-    windows: {kind: package, provider: winget, package: Elgato.StreamDeck}
+    windows: {kind: package, provider: winget, package: Elgato.StreamDeck, elevated_install: true}
     macos: {kind: package, provider: manual, url: 'https://www.elgato.com/downloads'}
   package.logitech-ghub:
-    windows: {kind: package, provider: winget, package: Logitech.GHUB}
+    windows: {kind: package, provider: winget, package: Logitech.GHUB, elevated_install: true}
     macos: {kind: package, provider: manual, url: 'https://www.logitechg.com/en-us/software/ghub'}
   package.nvidia-control-panel:
     windows: {kind: package, provider: winget-msstore, package: 9NF8H0H7WMLT}
@@ -17,5 +17,5 @@ configurations:
     windows: {kind: package, provider: winget, package: WhirlwindFX.SignalRgb}
     linux: {kind: package, provider: manual, url: 'https://signalrgb.com/download/'}
   package.streamlabs:
-    windows: {kind: package, provider: winget, package: Streamlabs.Streamlabs}
+    windows: {kind: package, provider: winget, package: Streamlabs.Streamlabs, elevated_install: true}
     macos: {kind: package, provider: manual, url: 'https://streamlabs.com/desktop'}

@@ -8,7 +8,7 @@
 .\Build-Distribution.ps1 -Profile mack
 ```
 
-The Python CLI accepts `--profile`, `--version` or `--bump major|minor|patch`, `--delivery finish|usb|scp`, `--usb-drive`, `--ssh-target`, `--output-root`, `--overwrite`, and `--non-interactive`. If `--profile` is omitted, it prompts from the profiles found in `profiles/*.json`. Omitted version/delivery options are also interactive. The selected profile supplies the target OS and architecture. The build packages scripts/data and generates quoted PATH snippets; it never executes the bundle or configures the local build machine.
+The Python CLI accepts `--profile`, `--version` or `--bump major|minor|patch`, `--delivery finish|usb|scp|local`, `--usb-drive`, `--ssh-target`, `--output-root`, `--overwrite`, `--before-export` (see [Export](export.md#building-before-anything-was-exported)), and `--non-interactive`. If `--profile` is omitted, it prompts from the profiles found in `profiles/*.json`. Omitted version/delivery options are also interactive. The selected profile supplies the target OS and architecture. The build packages scripts/data and generates quoted PATH snippets; it never executes the bundle or configures the local build machine.
 
 The repository-root `VERSION` file is the authoritative `major.minor.patch` version. Before building, the script offers the current version, patch bump (`p`), minor bump (`n`), major bump (`m`), or a custom version (`v`). A bump is written back only after archive creation succeeds. Existing versioned outputs require explicit confirmation before replacement; the old artifacts are restored if the build fails.
 
@@ -42,15 +42,34 @@ After a build, the builder prints a command that repeats it. A version chosen by
 
 The expanded directory is kept in `dist/` for review. USB delivery copies the compressed archive, its SHA-256 sidecar, and a target-specific installer script to the USB root. SCP delivery works for every target OS. It uploads the archive (and, for Windows, a small installer that deletes itself) and verifies the hash on the target before reporting success.
 
+## Partial builds
+
+`-Offline` (`--offline`) skips every external payload, including reachable ones. It takes precedence over `-AllowPartial`. The builder derives affected IDs from catalog metadata, bypasses source folder probes and reads, and records `offline` separately from `partial` in the manifest. Repeat commands preserve `-Offline`. The Windows launcher uses pip's `--no-index`, so prepare the pinned dependencies beforehand. Delivery remains independent: SCP still needs a connection to the target. The flag has no effect on network use during a later configuration run.
+
+Validation (2026-12-21, Windows 11 x64): 15 partial-build, version and source tests passed. An offline laptop build through the PowerShell launcher finished in 5.7 seconds with six omitted configurations and zero external sources. It used temporary output and `-Delivery finish`.
+
+Before reading external files, the builder checks only the mapped folders needed by the selected configurations. It checks distinct paths in parallel, with a five-second deadline per probe. Each probe runs in a separate local process because a disconnected SMB drive can stall filesystem calls even after cancellation. The deadline covers the initial check; a connection lost later during hashing or copying can still interrupt the build.
+
+If a folder is unavailable, review lists affected IDs by logical root. Choose `retry` after reconnecting, `partial` to continue, or `cancel` (default) to stop before publishing. Automation requires `-AllowPartial` / `--allow-partial` to continue. This permission applies to unavailable roots only. Invalid mappings, unsafe paths, incomplete key pairs and missing required files under reachable roots still fail. `-BeforeExport` remains a separate [export option](export.md#building-before-anything-was-exported).
+
+Partial builds keep the full profile and dependencies. The manifest records `partial` and `omitted_payloads` (configuration ID to root name); the README lists omissions. Dry-run, audit and apply report the affected nodes as `UNSUPPORTED` in this bundle, with a reason and rebuild instructions. Their consumers cannot replace installed files or generate new keys. Independent steps remain available. Reconnect and rebuild without the flag before a reset; reconnecting alone cannot add missing payloads to an existing archive.
+
+Validation (2026-12-21, Windows 11 x64): 50 focused tests passed across partial builds, source handling, exports, runner safeguards, delivery and version handling. With the laptop's real `Z:` unavailable, a temporary finish-only build took 6.7 seconds, recorded six omitted payloads and verified all 127 file hashes. No live installation or configuration was run. macOS and Linux were not exercised.
+
 ## Post-build delivery prompt
 
-After building, the operator chooses one of:
+Before confirming the build, the operator chooses how to deliver the finished archive:
 
 - **Enter (default):** finish and print the completed distribution directory.
 - **u:** enumerate mounted USB disk volumes, let the operator choose one, and copy the archive, checksum, and versioned install script (for example `install1-4.sh`) to its root. The installer validates OS/architecture and archive integrity, stages extraction, and retains an existing `~/mcfg` as a backup. It never installs applications, authenticates to 1Password, or runs configuration.
 - **s:** ask for an SSH host alias or `user@host`, upload the archive, verify its checksum remotely, extract to a temporary directory, then replace `~/mcfg`.
+- **l (LOCAL):** install under the current user's `~/mcfg` (`%USERPROFILE%\mcfg` on Windows). No SSH target, removable drive, elevation or automatic configuration is required.
+
+LOCAL checks the profile hostname, OS and architecture before publishing build outputs and again before installation. Keep the repository and build outputs outside `~/mcfg`. The builder runs the same installer as USB from a temporary folder under the user's home. It verifies SHA-256, stages extraction, checks the manifest and runner, and retains a previous directory as `~/mcfg.previous-*` for rollback. Protect backups like the original bundle. `--overwrite` controls build artifacts only.
 
 SCP unpacks the archive on the target but never runs the configurator. USB is the alternative when the target has no SSH server.
+
+Validation (2026-12-21, Windows 11 x64): all 16 tests in `LocalDeliveryTests`, `VersionTests` and `ScpDeliveryTests` passed. LOCAL ran against a disposable home, including replacement, backup and rejection cases. The laptop profile passed the live identity check. No live home installation or macOS/Linux execution was performed.
 
 **Windows targets.** The remote shell may be cmd or PowerShell, so there is no remote script text to quote. The builder uploads the archive and the same PowerShell installer that USB media carry, and runs it with one `powershell -File` command. The installer checks the hash and architecture, extracts with Windows' own `tar.exe`, replaces `%USERPROFILE%\mcfg`, and deletes both uploads. The printed command is `ssh -t <target> 'powershell -NoProfile -ExecutionPolicy RemoteSigned -File mcfg\configuremachine.ps1 -Profile winvm -Apply'`. The execution policy applies to that process only.
 

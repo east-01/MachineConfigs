@@ -1,0 +1,32 @@
+{
+  "schema_version": 2,
+  "id": "golth",
+  "partial_profile": true,
+  "identity": {
+    "hostname": "golth",
+    "architecture": "x64",
+    "operating_system": "linux",
+    "enrollment_binding": null
+  },
+  "configuration_includes": [
+    "package.python3",
+    "package.openssh-client",
+    "package.restic",
+    "package.samba-common-bin",
+    "serverbackups.state-directory",
+    "serverbackups.cache-directory",
+    "serverbackups.lock-directory",
+    "serverbackups.system-staging-directory",
+    "serverbackups.router-staging-directory",
+    "serverbackups.metrics-directory",
+    "serverbackups.runner",
+    "serverbackups.importer",
+    "serverbackups.golth-credentials",
+    "serverbackups.golth-policy",
+    "serverbackups.router-credentials",
+    "serverbackups.units",
+    "serverbackups.metrics-dropins",
+    "serverbackups.timers",
+    "serverbackups.golth-timers"
+  ]
+}

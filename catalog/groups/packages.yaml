@@ -11,6 +11,7 @@ core:
   - package.onepassword
   - package.onepassword-cli
   - package.firefox
+  - package.localsend
 core-expanded:
   - package.obsidian
 dev:

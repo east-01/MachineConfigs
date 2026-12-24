@@ -7,8 +7,13 @@
 | [Shells and scripts](shells-and-scripts.md) | Shell profiles, PATH, and managed commands |
 | [Access and networking](access-and-networking.md) | 1Password, SSH, SMB, WireGuard, and remote shutdown |
 | [File sync](file-sync.md) | Unison and its command wrapper |
+| [ServerBackups](serverbackups.md) | Golth's independently selectable Linux personal backup framework and optional timers |
 
 ## Select features in a machine profile
+
+For [bundle delivery](../specs/distribution-pipeline.md#post-build-delivery-prompt), choose USB, SCP, or LOCAL. LOCAL (`l` or `-Delivery local`) installs the matching profile's bundle under the current user's `~/mcfg` without applying it.
+
+Use `-Offline` (`--offline`) to skip all external payloads without checking mapped drives. To include reachable sources, choose `partial` at the prompt or use `-AllowPartial` (`--allow-partial`). Independent configurations can still run. Reconnect and rebuild to supply [missing payloads](../specs/distribution-pipeline.md#partial-builds) before reinstalling a machine.
 
 Edit the profile in [`profiles/`](../../profiles/). These fields control its configuration:
 
@@ -32,10 +37,24 @@ For example, these profile fields select the Windows PowerShell workstation grou
 
 Prerequisites are selected automatically. If a group includes an ID with no definition for the profile OS, exclude that ID or select individual features instead. An OS definition without a consumer reports `UNSUPPORTED`. Options marked **catalog** are configured in [`catalog/configs/`](../../catalog/configs/); they cannot be changed through the profile.
 
-See the [runbooks](../runbooks.md) for build, dry-run, audit, and apply commands, and the [catalog specification](../specs/catalog-format.md) for authoring new entries.
+## Export before a reset
+
+On Windows, a profile that selects `export.store` can save what a reinstall can't recreate. `-Export` writes it to the share and `-Audit` says whether the machine is safe to reset. Exported today: `ssh.identity`, `wireguard.talos-tunnel` and `unison.settings`, plus the `unison.reset-ready` check. Each profile sets its own paths (`source_path`, or `export_path` for the tunnel). A new one-file item needs only a `managed-file` entry with `export: {unique: true}`. See the [export spec](../specs/export.md).
+
+## Unattended apply
+
+Windows `-Apply` asks for UAC once and asks its questions first; after the 1Password work, nothing waits for input. Stages are derived from each entry's `requires`; nothing is set in the profile. Machine-wide WinGet installers are marked `elevated_install: true` (**catalog**); mark any new one that asks for UAC. Every install has a time limit, 45 minutes unless `install_timeout_minutes` (**catalog**) says otherwise. See the [unattended apply spec](../specs/unattended-apply.md).
+
+See the [Windows](../runbook-windows.md) and [Mac](../runbook-mac.md) runbooks for build, dry-run, audit, and apply commands, and the [catalog specification](../specs/catalog-format.md) for authoring new entries.
 
 ### Machine profiles
 
 [`winvm`](../../profiles/winvm.json), the testing VM, selects every configuration with a Windows catalog entry except the hardware apps it lists in `configuration_excludes` (kept in the catalog for physical machines). Select `--profile winvm` when building and `-Profile winvm` when running the bundle. Building requires the [external sources](file-sync.md) on the build machine (`Z:` mapped). It includes hardware-specific packages and configurations with manual prerequisites.
 
 [`desktop`](../../profiles/desktop.json) is Ethan-Desktop: `winvm`'s setup plus the hardware apps installed there, with app removal turned off until its first run has been reviewed.
+
+[`laptop`](../../profiles/laptop.json) (Ethan-Laptop) and
+[`mini`](../../profiles/mini.json) (Ethan-Mini) share the desktop experience
+without its hardware-specific packages. They use separate SSH, WireGuard and
+Unison paths so each machine's saved state remains distinct. See the [Windows
+runbook](../runbook-windows.md) before exporting keys or applying either profile.

@@ -39,6 +39,17 @@ class MigrationIntegrationTests(unittest.TestCase):
                 external = Path(folder) / "external"
                 (external / "unisonw").mkdir(parents=True)
                 (external / "unisonw/unisonw.py").write_text("# test fixture\n")
+                serverbackups = external / "ServerBackups"
+                (serverbackups / "config").mkdir(parents=True)
+                (serverbackups / "deploy").mkdir(parents=True)
+                (serverbackups / "serverbackups.py").write_text("# test fixture\n")
+                (serverbackups / "import_repository.py").write_text("# test fixture\n")
+                for policy in ("golth-policy.json", "talos-policy.json"):
+                    (serverbackups / "config" / policy).write_text('{"repositories":{}}\n')
+                configuration_catalog, _ = build.load_configuration_catalogs()
+                unit_names = configuration_catalog["serverbackups.units"]["linux"]["units"]
+                for unit_name in unit_names:
+                    (serverbackups / "deploy" / unit_name).write_text("[Unit]\n")
                 secrets = Path(folder) / "machine-secrets" / "sshkeys"
                 secrets.mkdir(parents=True)
                 for key_folder in ("winvm", "desktop"):
@@ -57,12 +68,16 @@ class MigrationIntegrationTests(unittest.TestCase):
                         "scripts": str(external),
                         "machine-secrets": str(Path(folder) / "machine-secrets"),
                         "documents": str(documents),
-                        "wallpapers": str(wallpapers)}}}}
+                        "wallpapers": str(wallpapers)}},
+                    # An exporting target resolves its store by its own hostname.
+                    profile["identity"]["hostname"] + ("-target" if profile["identity"]["hostname"].lower()
+                                                       == build.socket.gethostname().lower() else ""):
+                        {"roots": {"machine-secrets": str(Path(folder) / "machine-secrets")}}}}
                 with patch("sources.load_roots", return_value=roots):
                     build.copy_bundle_sources(
                         payload, profile["id"], profile_path, platform, ids, definitions, sources)
                 plan = json.loads((payload / "execution-plan.json").read_text(encoding="utf-8"))
-                self.assertEqual(plan["schema_version"], 2)
+                self.assertEqual(plan["schema_version"], 3)
                 self.assertEqual({node["id"] for node in plan["nodes"]}, set(ids))
                 seen = set()
                 for node in plan["nodes"]:
@@ -85,7 +100,7 @@ class MigrationIntegrationTests(unittest.TestCase):
                     capture_output=True, text=True, encoding="utf-8", timeout=30)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 document = json.loads(result.stdout)
-                self.assertEqual(document["schema_version"], 4)
+                self.assertEqual(document["schema_version"], 5)
                 self.assertEqual(document["mode"], "dry-run")
                 self.assertIsNone(document["converged"])
                 self.assertEqual({node["id"] for node in document["nodes"]}, set(ids))

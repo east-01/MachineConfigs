@@ -37,9 +37,15 @@ def plan_only(nodes: Sequence[dict]) -> List[NodeReport]:
             reports.append(NodeReport(node, UNSUPPORTED, node.get("detail", "")))
             continue
         detail = node.get("detail", "")
+        if node.get("export"):
+            detail += f"; exports to {node['export']['root']}/{node['export']['path']}"
         flags = []
         if node.get("advisory"):
             flags.append("advisory")
+        if node.get("stage") in (1, 2):
+            flags.append(f"stage {node['stage']}")
+        if node.get("export_only"):
+            flags.append("export only")
         if node.get("interactive"):
             flags.append("interactive")
         if node.get("elevation") not in (None, "none"):
@@ -107,17 +113,63 @@ def audit(nodes: Sequence[dict], adapter, log: Optional[Log] = None,
 def apply(nodes: Sequence[dict], adapter, interactive: bool = True,
           log: Optional[Log] = None, ask: Optional[Ask] = None) -> List[NodeReport]:
     """Converge as much of the pool as dependencies allow."""
+    nodes = [node for node in nodes if not node.get("export_only")]
+    staged = any("stage" in node for node in nodes)
     reports: Dict[str, NodeReport] = {}
     ordered: List[NodeReport] = []
+    answers: Optional[Dict[str, bool]] = None
+    left = False
+
+    def collect() -> Dict[str, bool]:
+        return _ask_about_edits(nodes, adapter, ask) if interactive and ask is not None else {}
+
+    def leave() -> None:
+        _hook(adapter, "leave_attended")
+        if log and interactive:
+            log("No more input needed; you can leave. An install that gets stuck is stopped at its time limit and reported." if getattr(adapter, "walk_away", False)
+                else "Finished with 1Password; some later steps may still ask for your password.")
+
     for node in nodes:
-        report = _apply_one(node, adapter, reports, interactive, log, ask)
+        stage = node.get("stage", 3) if staged else None
+        if staged and stage >= 2 and answers is None:
+            answers = collect()
+        if staged and stage >= 3 and not left:
+            leave()
+            left = True
+        node_ask = ask
+        if stage == 3 and ask is not None:
+            # Asked at the end of stage 1; a file edited since then is kept.
+            node_ask = lambda item, result: (answers or {}).get(item["id"], False)
+        report = _apply_one(node, adapter, reports, interactive, log, node_ask)
         reports[node["id"]] = report
         ordered.append(report)
+    if staged and not left:
+        leave()
     return ordered
 
 
-def interactive_ok(node: dict, interactive: bool) -> bool:
-    return interactive or not node.get("interactive")
+def _hook(adapter, name: str, *args):
+    method = getattr(adapter, name, None)
+    return method(*args) if method else None
+
+
+def _ask_about_edits(nodes: Sequence[dict], adapter, ask: Ask) -> Dict[str, bool]:
+    """Questions about edited managed files, before the operator leaves."""
+    answers: Dict[str, bool] = {}
+    for node in nodes:
+        if node.get("stage") != 3 or not node.get("replace_on_drift") or node.get("supported") is False:
+            continue
+        before = _safe_probe(adapter, node)
+        if before.status == DRIFT:
+            answers[node["id"]] = ask(node, before)
+    return answers
+
+
+def interactive_ok(node: dict, interactive: bool, adapter=None) -> bool:
+    if interactive or not node.get("interactive"):
+        return True
+    # An already elevated session needs nobody for a step that only elevates.
+    return "asks" in node and not node["asks"] and bool(_hook(adapter, "already_elevated"))
 
 
 def _apply_one(node: dict, adapter, reports: Dict[str, NodeReport],
@@ -129,7 +181,7 @@ def _apply_one(node: dict, adapter, reports: Dict[str, NodeReport],
     # Nodes whose source of truth lives outside the bundle (for example keys in
     # a vault item) cannot be proven current by a read-only probe; re-run their
     # idempotent apply whenever prerequisites allow.
-    refresh = bool(node.get("refresh_on_apply")) and not blockers and interactive_ok(node, interactive)
+    refresh = bool(node.get("refresh_on_apply")) and not blockers and interactive_ok(node, interactive, adapter)
     if node.get("advisory"):
         return NodeReport(node, before.status, before.detail, action="advisory; never changed")
     if before.status in SATISFIED and not refresh:
@@ -166,17 +218,29 @@ def _apply_one(node: dict, adapter, reports: Dict[str, NodeReport],
             node, BLOCKED, f"blocked by {', '.join(blockers)}", action="not attempted",
             blocked_by=blockers, observed=f"{before.status}: {before.detail}",
         )
-    if node.get("interactive") and not interactive:
+    if not interactive_ok(node, interactive, adapter):
         return NodeReport(node, SKIPPED, f"interactive step skipped; {before.detail}",
                           action="skipped (--non-interactive)", observed=before.status)
     if log:
         log(f"==> {node['id']}: {before.detail}")
+    sessions = [key for key in node.get("depends_on", []) if key in reports and reports[key].node.get("session")]
+    if interactive and sessions:
+        # It can expire while the operator is still answering questions.
+        try:
+            renewed = _hook(adapter, "ensure_session")
+        except Exception as error:
+            renewed = Result(FAILED, f"sign-in error: {error}")
+        if renewed is not None and renewed.status != CONVERGED:
+            return NodeReport(node, BLOCKED, f"blocked by {', '.join(sessions)}", action="not attempted",
+                              blocked_by=sessions, observed=f"{renewed.status}: {renewed.detail}")
     try:
         outcome = adapter.apply(node)
     except Exception as error:
         return NodeReport(node, FAILED, f"apply error: {error}", action="attempted")
     if outcome is None:
         return NodeReport(node, before.status, before.detail, action="no automatic remediation")
+    if outcome.status == SKIPPED:
+        return NodeReport(node, SKIPPED, outcome.detail, action="skipped", observed=before.status)
     if outcome.status not in (CONVERGED,):
         status = outcome.status if outcome.status in (DRIFT, MISSING, UNSUPPORTED) else FAILED
         action = "refused: review manually" if status == DRIFT else "attempted"

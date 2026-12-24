@@ -23,6 +23,12 @@ names its backup path. Sidecars and managed paths must not follow symlinks or
 Windows reparse points; unsafe/non-regular destinations remain DRIFT even
 with consent.
 
+## Exception: `managed-file`
+
+That kind's file is also what [export](export.md) saves. A local edit that
+equals the bundle's copy is therefore CONVERGED, and apply records it as the
+managed version: the edit was exported and came back.
+
 ## Engine and prompt
 
 Only `--apply`, for a DRIFT node with `replace_on_drift: true`, may ask on

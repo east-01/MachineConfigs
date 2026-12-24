@@ -114,7 +114,7 @@ sudo "/Library/Application Support/MachineConfigs/wireguard/endpoint-switch.sh" 
 
 `wg show` needs root on macOS, because the wireguard-go control socket is root-only. Without root, `wireguard-smb-readiness.sh` reads the daemon's snapshot instead. The check passes only if:
 - the snapshot is at most 150 s old
-- its interface is the utun that routes to `10.13.0.10`
+- its interface is the utun that routes to `10.13.0.12`
 - the handshake was within 180 s when the snapshot was written
 
 The TCP 445 check is unchanged.

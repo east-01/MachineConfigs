@@ -21,6 +21,7 @@
     "homelab-administration",
     "kubernetes-infrastructure",
     "remote-access",
+    "ssh",
     "streaming-recording",
     "unison",
     "win-dev",
@@ -33,8 +34,12 @@
     "wireguard"
   ],
   "configuration_includes": [
+    "export.store",
+    "package.paintdotnet",
     "smb.storage",
-    "unison.profiles"
+    "unison.profiles",
+    "unison.reset-ready",
+    "unison.settings"
   ],
   "configuration_excludes": [
     "os.system-settings",
@@ -67,10 +72,10 @@
       "remove_dropped_packages": false
     },
     "unison.unattended": {
-      "hub": "talos"
+      "hub": "golth"
     },
     "ssh.identity": {
-      "mode": "import",
+      "mode": "existing",
       "source_path": "sshkeys/desktop",
       "comment": "mulle@Ethan-Desktop"
     },
@@ -79,6 +84,7 @@
         {"profile_name": "TalosVPN 2", "interface_alias": "TalosVPN", "ipv4_subnet": "10.8.0.0/24"}
       ]
     },
-    "wireguard.talos-tunnel": {"allowed_ips": ["10.8.0.0/24", "10.13.0.0/24"]}
+    "unison.settings": {"source_path": "unison/desktop/config.ini"},
+    "wireguard.talos-tunnel": {"allowed_ips": ["10.8.0.0/24", "10.13.0.0/24"], "export_path": "wireguard/desktop"}
   }
 }

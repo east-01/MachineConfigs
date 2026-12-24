@@ -60,6 +60,33 @@ class OnePasswordSession:
     def op_env(self) -> Dict[str, str]:
         return {**self._op_base_env(), **self._op_env}
 
+    def read_item_json(self, vault: str, item: str) -> tuple[Optional[str], Optional[str]]:
+        """Resolve a complete item in the operator's CLI session, in memory only.
+
+        The returned JSON must be passed to the consuming operation through a
+        protected file or stdin; never include it in a Result, argv, or log.
+        """
+        if (not isinstance(vault, str) or not vault.strip()
+                or not isinstance(item, str) or not item.strip()
+                or any(ord(c) < 32 for c in vault + item)):
+            return None, "invalid 1Password vault or item reference"
+        op = shutil.which("op")
+        if not op:
+            return None, "1Password CLI (op) is not installed"
+        code, stdout, _ = process.capture(
+            [op, "item", "get", item, "--vault", vault, "--format", "json"],
+            env=self.op_env(), timeout=60,
+        )
+        if code != 0:
+            return None, "could not retrieve the 1Password item; check sign-in and item access"
+        try:
+            parsed = json.loads(stdout)
+        except (TypeError, ValueError):
+            return None, "1Password returned invalid item JSON"
+        if not isinstance(parsed, dict):
+            return None, "1Password returned an unexpected item"
+        return stdout, None
+
     def _consumer_env(self, node: dict) -> Optional[Dict[str, str]]:
         return (self.op_env() or None) if "onepassword.session" in node.get("depends_on", []) else None
 
@@ -73,8 +100,21 @@ class OnePasswordSession:
         except ValueError:
             return False
 
+    def ensure_session(self) -> Optional[Result]:
+        if self._probe_op_session().status == CONVERGED:
+            return None
+        outcome = self._sign_in_op()
+        return outcome or Result(MISSING, "1Password CLI is not signed in")
+
+    def leave_attended(self) -> None:
+        # Stage 3 makes no op calls, so the session ends before the long work.
+        self.release_session()
+
     def finish(self) -> None:
-        """End the password-sign-in session so the token is useless after the run."""
+        self.release_session()
+
+    def release_session(self) -> None:
+        """End the password-sign-in session so the token is useless from here on."""
         if not self._op_env:
             return
         op = shutil.which("op")
@@ -137,6 +177,8 @@ class OnePasswordSession:
             print("Signing in to 1Password with your account password (the desktop app is "
                   "unreachable over SSH). The session is kept in memory for this run only.",
                   file=sys.stderr, flush=True)
+        elif setup_account and not self._wait_for_app(op):
+            return Result(MISSING, "1Password app sign-in and CLI integration were not completed")
         # The runner's equivalent of `eval $(op signin)`: prompts stay on the
         # terminal, stdout is captured. `op signin` refuses to print a
         # session to a terminal, so stdout is never left on the TTY.
@@ -161,6 +203,18 @@ class OnePasswordSession:
             # Desktop-app integration: the app holds the session, nothing to keep.
             return Result(CONVERGED, "signed in")
         return Result(MISSING, "1Password sign-in did not return a session")
+
+    def _wait_for_app(self, op: str) -> bool:
+        """A fresh install: wait while the operator signs in to the app and turns on CLI integration."""
+        if not all(getattr(stream, "isatty", lambda: False)() for stream in (sys.stdin, sys.stderr)):
+            return True  # nobody to wait for; op reports what is missing
+        while not self._op_has_account(op):
+            print("Open 1Password, sign in, and turn on Settings > Developer > Integrate with 1Password CLI. "
+                  "Then press Enter here (s = skip what needs 1Password): ", end="", file=sys.stderr, flush=True)
+            answer = sys.stdin.readline()
+            if not answer or answer.strip().lower() == "s":
+                return False
+        return True
 
     @staticmethod
     def _retry_sign_in() -> bool:

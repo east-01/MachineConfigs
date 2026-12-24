@@ -2,8 +2,7 @@
 
 `windows.clear-apps` may remove a package that the profile no longer selects,
 but only one listed here: software that was already present, or that someone
-else installed, is never removed this way. Packages installed before the record
-existed join it once, through the operator-confirmed adopt step.
+else installed, is never removed this way, and nothing asks to adopt it.
 See docs/specs/clear-apps.md.
 """
 from __future__ import annotations
@@ -38,17 +37,18 @@ class InstallRecord:
 
     def _read(self) -> dict:
         if self.path is None or not self.path.is_file():
-            return {"schema_version": SCHEMA_VERSION, "adopted": False, "packages": []}
+            return {"schema_version": SCHEMA_VERSION, "packages": []}
         try:
             document = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as error:
             raise ValueError(f"the install record {self.path} could not be read ({error})") from error
         packages = document.get("packages") if isinstance(document, dict) else None
         if (not isinstance(document, dict) or document.get("schema_version") != SCHEMA_VERSION
-                or not isinstance(document.get("adopted"), bool) or not isinstance(packages, list)
+                or not isinstance(packages, list)
                 or not all(isinstance(item, dict) and isinstance(item.get("provider"), str)
                            and isinstance(item.get("package"), str) for item in packages)):
             raise ValueError(f"the install record {self.path} has an unknown format")
+        document.pop("adopted", None)  # records written before the adopt question was removed
         return document
 
     def _write(self, document: dict) -> None:
@@ -70,24 +70,12 @@ class InstallRecord:
         """Recorded packages. Raises ValueError when the record is unreadable."""
         return list(self._read()["packages"])
 
-    def adopted(self) -> bool:
-        """Whether the one-time adopt step has been answered on this machine."""
-        return bool(self._read()["adopted"])
-
     def add(self, provider: str, package: str, config_id: str, how: str = "installed") -> None:
         document = self._read()
         if any(key(item["provider"], item["package"]) == key(provider, package) for item in document["packages"]):
             return
         document["packages"].append({
             "provider": provider, "package": package, "config_id": config_id, "how": how, "recorded_at": _now()})
-        self._write(document)
-
-    def adopt(self, packages: List[Dict[str, str]]) -> None:
-        """Record the confirmed packages (may be none) and close the adopt step for good."""
-        for item in packages:
-            self.add(item["provider"], item["package"], item.get("config_id", ""), how="adopted")
-        document = self._read()
-        document["adopted"] = True
         self._write(document)
 
     def discard(self, provider: str, package: str) -> None:

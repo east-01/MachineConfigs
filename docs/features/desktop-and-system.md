@@ -27,13 +27,27 @@ Select either configuration explicitly. See [Windows personalization and trusted
 
 ## Trusted Windows networks
 
-`network.private-connection` sets only profile-configured exact Windows network matches to Private. Configure `trusted_networks` under that ID with `profile_name`, `interface_alias`, and strict IPv4 `ipv4_subnet` for each trusted connection. Unmatched networks are reported and left unchanged. `smb.storage` requires this check on Windows.
+`network.private-connection` sets only profile-configured exact Windows network matches to Private. Configure `trusted_networks` under that ID with `profile_name`, `interface_alias`, and strict IPv4 `ipv4_subnet` for each trusted connection. Unmatched networks are reported and left unchanged. `smb.storage` requires this check on Windows. It runs after the WireGuard tunnel, whose network it matches.
 
 | Configuration ID | Platform | Behavior and options |
 |---|---|---|
 | `power.always-on` | macOS, Windows | Keeps the machine awake. Override `settings` to replace the defaults. On macOS: `sleep`, `displaysleep`, and `disksleep` are minutes (0 disables the timer); `womp`, `autorestart`, `powernap`, and `tcpkeepalive` are toggles (`0`/`1`). Defaults: `sleep: 0`, `womp: 1`, `autorestart: 1`. On Windows: `sleep`, `hibernate`, and `displaysleep` are plugged-in minutes (0 means never); defaults: `sleep: 0`, `hibernate: 0`. Configure Windows wake-on-LAN and power-loss restart in firmware. |
-| `windows.clear-apps` | Windows | Uninstalls OneDrive and blocks sync. Then puts user folders that point into OneDrive or `OneDriveOld` back at their standard places under `%USERPROFILE%`, and archives everything else in `%USERPROFILE%\OneDriveOld`. On a name conflict it asks you to resolve it and press Enter, or press `m` to keep the OneDrive copy in `OneDriveOld`; nothing is overwritten. Then removes the apps listed in `remove` (exact `winget:`, `winget-msstore:` or `chocolatey:` IDs) and, with `remove_dropped_packages: true`, packages MachineConfigs installed that the profile no longer selects. The first such run asks once whether to adopt packages already installed. Essential runtimes, winget, WSL, Windows Terminal and Python can't be removed. Selecting this feature and listing apps authorizes removal. See [Clearing apps](../specs/clear-apps.md). |
+| `windows.clear-apps` | Windows | Uninstalls OneDrive and blocks sync. Then puts user folders that point into OneDrive or `OneDriveOld` back at their standard places under `%USERPROFILE%`, and archives everything else in `%USERPROFILE%\OneDriveOld`. On a name conflict it asks you to resolve it and press Enter, or press `m` to keep the OneDrive copy in `OneDriveOld`; nothing is overwritten. Then removes the apps listed in `remove` (exact `winget:`, `winget-msstore:` or `chocolatey:` IDs) and, with `remove_dropped_packages: true`, packages MachineConfigs installed that the profile no longer selects. Software that was already installed is never recorded, so only `remove` removes it. Essential runtimes, winget, WSL, Windows Terminal and Python can't be removed. Selecting this feature and listing apps authorizes removal. See [Clearing apps](../specs/clear-apps.md). |
 | `windows.disable-settings-sync` | Windows | Disables Remember my preferences, application settings, and application list synchronization by machine policy. Requires elevation. No settings. |
 | `windows.wsl` | Windows | Enables WSL 2; joins automatically for packages that require it. Reboot if requested. Select `package.wsl-ubuntu` separately for Ubuntu and complete its first launch manually. No settings. |
 
-The `windows-base` group selects `desktop.setup-launcher`, `windows.clear-apps`, `windows.disable-settings-sync`, and `windows.powershell-execution-policy`. See [Windows setup](../specs/windows-target.md).
+The `windows-base` group selects [Windows Terminal](applications.md) (`package.windows-terminal`), `desktop.setup-launcher`, `windows.clear-apps`, `windows.disable-settings-sync`, and `windows.powershell-execution-policy`. See [Windows setup](../specs/windows-target.md).
+# Linux system configuration
+
+Linux profiles can select `managed-file` for root-owned files or
+`systemd-units` for bundled unit files. File mode is configurable; unit enablement
+and any requested start are explicit. Apply elevates only the individual
+operation through sudo; audit and dry-run do not elevate. See
+[Linux system consumers](../specs/linux-system-configuration.md) for drift,
+backup, 1Password, and activation semantics.
+
+| Configuration kind | Required settings | Optional settings |
+|---|---|---|
+| `managed-file` | bundled `source`, absolute `destination` | `mode` (four-digit octal, default `0644`); owner/group are root |
+| `systemd-units` | bundled unit-directory `source`, `units` | Deploys files only; it does not enable or start them. |
+| `systemd-unit-state` | `units` | `enabled` / `disabled` (persistent enablement), `active` (start during apply; runtime state is transient). Unlisted units are untouched. |

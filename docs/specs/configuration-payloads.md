@@ -31,7 +31,7 @@ Configuration `kind` selects an end-to-end consumer, dispatched by the validated
 Mack explicitly selects `ssh.authorized_keys`, referencing
 `MachineConfigs/ssh_authorized_keys/content`. Create that vault item before
 apply. The consumer preserves existing authorized keys and sets mode 0600.
-`smb.storage` targets `\\10.13.0.10\storage` and references
+`smb.storage` targets `\\10.13.0.12\storage` (golth; operator decision 2026-12-16, it was talos before) and references
 `MachineConfigs/smb_storage` fields `username` and `password`.
 On macOS its requirements include `package.wireguard-tools`, the CLI tunnel
 and live path readiness, not the excluded GUI `package.wireguard`.

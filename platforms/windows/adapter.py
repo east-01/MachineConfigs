@@ -1,25 +1,52 @@
 """Windows adapter: winget/Chocolatey packages and PowerShell consumers.
 
 Consumers live in consumers/*.ps1 and take named parameters. Verification runs
-unelevated; a consumer elevates individual operations itself (lib.ps1).
+unelevated. An elevated operation goes to the run's one helper (helper.py), or
+runs directly in a session that is already elevated; see lib.ps1.
 """
 from __future__ import annotations
 
 import base64
 import fnmatch
+import importlib.util
 import json
 import os
+import re
 import shutil
+import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from runner import installed, process
 from runner.adapter import Adapter
 from runner.installed import InstallRecord
-from runner.model import CONVERGED, FAILED, MISSING, Result
+from runner.model import CONVERGED, FAILED, MISSING, SATISFIED, Result, status_for_exit_code
 from runner.onepassword import WINDOWS_SESSION_LINE, OnePasswordSession
 from runner.providers import ChocolateyProvider, WingetProvider
+
+
+def _sibling(name: str):
+    """A module beside this file. The runner starts with -I and loads this file by path."""
+    path = Path(__file__).resolve().with_name(f"{name}.py")
+    spec = importlib.util.spec_from_file_location(f"machineconfigs_windows_{name}", path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+helper_module = _sibling("helper")
+readiness = _sibling("readiness")
+# An install that takes this long may be waiting for someone.
+LONG_INSTALL_SECONDS = 600
+# Without install_timeout_minutes in the plan, and for every uninstall.
+INSTALL_MINUTES = 45
+# The helper stops an install itself; the runner waits this much longer for its answer.
+HELPER_MARGIN_SECONDS = 120
+WIREGUARD_KEY = re.compile(r"[A-Za-z0-9+/]{43}=")
 
 # kind -> (script, parameter names for the plan's args, in order)
 CONSUMERS = {
@@ -28,6 +55,7 @@ CONSUMERS = {
         "ProbeAddress", "CooldownSeconds", "VerificationSeconds")),
     "ssh-authorized-keys": ("ssh-authorized-keys.ps1", ("SourceType", "Vault", "Item", "Section", "Field")),
     "ssh-config": ("ssh-config.ps1", ("Source",)),
+    "ssh-known-hosts": ("ssh-known-hosts.ps1", ("Vault", "Item", "Field")),
     "ssh-identity": ("ssh-identity.ps1", ("IdentityMode", "Source", "Identity", "Comment")),
     "ssh-agent": ("ssh-agent.ps1", ("Identity",)),
     "private-connection": ("private-connection.ps1", ("NetworksBase64",)),
@@ -36,7 +64,8 @@ CONSUMERS = {
     "smb-share-mount": ("smb-share-mount.ps1", (
         "Server", "Share", "Vault", "Item", "UsernameField", "PasswordField", "TunnelName", "DriveLetter")),
     "wireguard-client-tunnel": ("wireguard-client-tunnel.ps1", (
-        "TunnelName", "EndpointHost", "EndpointPort", "AllowedIPs", "Keepalive", "Vault", "Item", "Field")),
+        "TunnelName", "EndpointHost", "EndpointPort", "AllowedIPs", "Keepalive", "Vault", "Item", "Field", "Restore")),
+    "managed-file": ("managed-file.ps1", ("Source", "Destination")),
     "remote-login": ("remote-login.ps1", ()),
     "power-settings": ("power-settings.ps1", ("Settings",)),
     "pinned-apps": ("pinned-apps.ps1", ("PinsBase64",)),
@@ -89,6 +118,11 @@ class WindowsAdapter(OnePasswordSession, Adapter):
                           ChocolateyProvider(self._choco_install, elevated_uninstall=self._choco_uninstall)]
         self.install_record = InstallRecord(installed.default_path())
         self.init_onepassword()
+        self.helper = None
+        self.walk_away = False
+        self._attended = True
+        self._node_id = ""
+        self._no_elevation = ""
 
     def host_facts(self) -> Dict[str, str]:
         facts = super().host_facts()
@@ -97,6 +131,94 @@ class WindowsAdapter(OnePasswordSession, Adapter):
         if version:
             facts["os"] = f"Windows {'11' if version.build >= 22000 else version.major} (build {version.build})"
         return facts
+
+    # -- the run ----------------------------------------------------------------
+    def already_elevated(self) -> bool:
+        if os.name != "nt":
+            return False
+        import ctypes
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+
+    def begin(self, mode: str, nodes, interactive: bool) -> None:
+        """One UAC prompt, at the start, when this run has elevated work."""
+        self.walk_away = interactive
+        # An hours-long stage 3 must not end because the PC went to sleep.
+        self._keep_awake(True)
+        if self.already_elevated():
+            return
+        if not interactive:
+            self._no_elevation = "administrator approval is needed, and --non-interactive cannot ask for it"
+            return
+        if mode == "apply" and not self._needs_approval(nodes):
+            self._no_elevation = "administrator approval was not asked for at the start; run apply again"
+            return
+        print("Approve the administrator (UAC) prompt. This run asks only once.", file=sys.stderr, flush=True)
+        helper = helper_module.Helper(self.root, self.powershell)
+        problem = helper.start(mode)
+        if problem:
+            self._no_elevation = problem
+            print(f"No elevated helper: {problem}. Steps that need it will be SKIPPED.", file=sys.stderr, flush=True)
+        else:
+            self.helper = helper
+
+    @staticmethod
+    def _keep_awake(on: bool) -> None:
+        """For this process only, until finish(); no setting is changed."""
+        if os.name == "nt":
+            import ctypes
+            ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
+            ctypes.windll.kernel32.SetThreadExecutionState(
+                ctypes.c_uint(ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if on else 0)))
+
+    def _needs_approval(self, nodes) -> bool:
+        # Package probes are slow, and the prompt should come at the very start.
+        for node in sorted(nodes, key=lambda item: item.get("kind") == "package"):
+            if node.get("export_only") or node.get("elevation") in (None, "none") or node.get("supported") is False:
+                continue
+            # A refreshed step elevates when its vault value changed, which no probe can see.
+            if node.get("refresh_on_apply"):
+                return True
+            try:
+                if self.probe(node).status not in SATISFIED:
+                    return True
+            except Exception:  # an unknown state may need it
+                return True
+        return False
+
+    def leave_attended(self) -> None:
+        super().leave_attended()
+        if self.helper and not self.helper.control("close-attended"):
+            # A window that can't be closed must not stay open.
+            self.helper.stop()
+            self.helper = None
+            self._no_elevation = "the elevated helper stopped answering"
+        if self.walk_away:
+            self._attended = False
+            process.set_attended(False)
+
+    def finish(self) -> None:
+        try:
+            super().finish()
+        finally:
+            if self.helper:
+                self.helper.stop()
+                self.helper = None
+            self._attended = True
+            process.set_attended(True)
+            self._keep_awake(False)
+
+    def _run_env(self, node: Optional[dict] = None) -> Dict[str, str]:
+        """What a changing consumer needs: its node, the helper, and any session."""
+        env = dict(self._consumer_env(node) or {}) if node else {}
+        env["MCFG_NODE"] = node["id"] if node and "id" in node else self._node_id
+        # Always set, so a value left in the operator's shell is never used.
+        env["MCFG_HELPER"] = str(self.helper.session) if self.helper and self.helper.session else ""
+        env["MCFG_ELEVATION"] = self._no_elevation
+        return env
+
+    def apply(self, node: dict) -> Optional[Result]:
+        self._node_id = node.get("id", "")
+        return super().apply(node)
 
     # -- applications -----------------------------------------------------------
     def refresh_path(self) -> None:
@@ -116,13 +238,42 @@ class WindowsAdapter(OnePasswordSession, Adapter):
         return super().probe_package(node)
 
     def _choco_install(self, package: str) -> Result:
-        return process.consumer_apply(self._script("choco-install.ps1", "-Package", package))
+        return self._elevated_package("choco-install.ps1", "-Package", package)
 
     def _choco_uninstall(self, package: str) -> Result:
-        return process.consumer_apply(self._script("choco-uninstall.ps1", "-Package", package))
+        return process.consumer_apply(self._script("choco-uninstall.ps1", "-Package", package, prompts=False),
+                                      env=self._run_env())
+
+    def _elevated_package(self, script: str, *args: str) -> Result:
+        result = process.consumer_apply(self._script(script, *args, prompts=False), env=self._run_env())
+        # "installed", not the generic "applied": that is what joins the install record.
+        return Result(CONVERGED, "installed") if result.status == CONVERGED else result
 
     def apply_package(self, node: dict) -> Optional[Result]:
-        result = super().apply_package(node)
+        started, done = time.monotonic(), threading.Event()
+
+        def still_running() -> None:
+            while not done.wait(LONG_INSTALL_SECONDS):
+                print(f"    still installing {node.get('id', '')} after {(time.monotonic() - started) / 60:.0f} "
+                      "minutes; it may be waiting for approval or input", file=sys.stderr, flush=True)
+
+        minutes = node.get("install_timeout_minutes", INSTALL_MINUTES)
+        through_helper = bool(node.get("elevated_install")) or node.get("provider") == "chocolatey"
+        limit = minutes * 60 + (HELPER_MARGIN_SECONDS if through_helper else 0)
+        threading.Thread(target=still_running, daemon=True).start()
+        try:
+            with process.time_limit(limit):
+                result = (self._elevated_package("winget-install.ps1") if node.get("elevated_install")
+                          else super().apply_package(node))
+        finally:
+            done.set()
+        seconds = time.monotonic() - started
+        if result is not None and result.status != CONVERGED and seconds >= limit:
+            result = Result(FAILED, f"stopped after its {minutes}-minute limit; it was probably waiting for someone. "
+                                    "Run apply again at the machine, or raise install_timeout_minutes")
+        if result is not None and LONG_INSTALL_SECONDS <= seconds < limit:
+            result = Result(result.status, f"{result.detail}; took {seconds / 60:.0f} minutes (if it waited for "
+                                           "approval, mark it elevated_install in the catalog)")
         self.refresh_path()
         # Only a fresh install joins the record; "already installed" never does.
         if result is not None and result.status == CONVERGED and result.detail.startswith("installed"):
@@ -153,7 +304,7 @@ class WindowsAdapter(OnePasswordSession, Adapter):
         for entry in settings.get("remove", []):
             if self._installed(entry["provider"], entry["package"]):
                 pending.append((entry["provider"], entry["package"], "listed in remove"))
-        if settings.get("remove_dropped_packages") and self.install_record.adopted():
+        if settings.get("remove_dropped_packages"):
             keep = {item.lower() for item in settings.get("keep", [])}
             listed = {installed.key(provider, package) for provider, package, _ in pending}
             for item in self.install_record.packages():
@@ -168,7 +319,7 @@ class WindowsAdapter(OnePasswordSession, Adapter):
         return pending, gone
 
     def _onedrive_argv(self, mode: str, node: dict) -> List[str]:
-        prompts = mode == "apply" and bool(node.get("interactive"))
+        prompts = self._prompts(mode, node)
         return self._script("strip-onedrive.ps1", "-Mode", mode, "-ConfigId", node["name"], prompts=prompts)
 
     def probe_clear_apps(self, node: dict) -> Result:
@@ -176,63 +327,25 @@ class WindowsAdapter(OnePasswordSession, Adapter):
         onedrive = process.consumer_probe(self._onedrive_argv("verify", node))
         try:
             pending, _ = self._removals(settings)
-            adopt = bool(settings.get("remove_dropped_packages")) and not self.install_record.adopted()
         except ValueError as error:
             return Result(FAILED, f"{onedrive.detail} {error}".strip())
         parts = [onedrive.detail]
         if pending:
             parts.append("To remove: " + ", ".join(f"{p}:{pkg} ({why})" for p, pkg, why in pending) + ".")
-        if adopt:
-            parts.append("The install record has not been adopted yet; apply asks once.")
         if onedrive.status != CONVERGED:
             return Result(onedrive.status, " ".join(parts))
-        if pending or adopt:
+        if pending:
             return Result(MISSING, " ".join(parts))
         return Result(CONVERGED, " ".join(parts + ["No listed or dropped app is installed."]))
-
-    def _confirm(self, question: str) -> Optional[bool]:
-        """y/N at a terminal; None when nobody can answer."""
-        if not (sys.stdin and sys.stdin.isatty() and sys.stderr and sys.stderr.isatty()):
-            return None
-        print(f"{question} [y/N] ", end="", file=sys.stderr, flush=True)
-        answer = sys.stdin.readline()
-        if not answer:
-            print("", file=sys.stderr)
-        return answer.strip().lower() in ("y", "yes")
-
-    def _adopt(self, settings: dict) -> Optional[Result]:
-        candidates = []
-        for item in settings.get("keep", []):
-            provider, _, package = item.partition(":")
-            if self._installed(provider, package):
-                candidates.append({"provider": provider, "package": package})
-        if candidates:
-            print("MachineConfigs started keeping a record of the packages it installs. These packages the "
-                  "profile selects are already here, and it can't tell who installed them:", file=sys.stderr)
-            for item in candidates:
-                print(f"  - {item['provider']}:{item['package']}", file=sys.stderr)
-            print("On a machine MachineConfigs set up from scratch, it installed all of them. Adding them "
-                  "means that dropping one from the profile later removes it from this machine.", file=sys.stderr)
-            answer = self._confirm("Add these packages to the install record?")
-            if answer is None:
-                return Result(MISSING, "the one-time adopt question needs a terminal; run apply at a terminal.")
-        else:
-            answer = False
-        self.install_record.adopt(candidates if answer else [])
-        return None
 
     def apply_clear_apps(self, node: dict) -> Result:
         settings = json.loads(node["args"][0])
         onedrive = process.consumer_probe(self._onedrive_argv("verify", node))
         if onedrive.status != CONVERGED:
-            onedrive = process.consumer_apply(self._onedrive_argv("apply", node))
+            onedrive = process.consumer_apply(self._onedrive_argv("apply", node), env=self._run_env(node))
             if onedrive.status != CONVERGED:
                 return onedrive  # Other apps wait until OneDrive is dealt with.
         try:
-            if settings.get("remove_dropped_packages") and not self.install_record.adopted():
-                stopped = self._adopt(settings)
-                if stopped is not None:
-                    return stopped
             pending, gone = self._removals(settings)
             for provider, package in gone:
                 self.install_record.discard(provider, package)
@@ -241,8 +354,9 @@ class WindowsAdapter(OnePasswordSession, Adapter):
         removed, failed = [], []
         for provider_name, package, _ in pending:
             provider = self._provider(provider_name)
-            outcome = provider.uninstall(provider_name, package) if provider else Result(
-                FAILED, f"{provider_name} is not available")
+            with process.time_limit(INSTALL_MINUTES * 60 + HELPER_MARGIN_SECONDS):
+                outcome = provider.uninstall(provider_name, package) if provider else Result(
+                    FAILED, f"{provider_name} is not available")
             if outcome.status == CONVERGED:
                 removed.append(f"{provider_name}:{package}")
                 try:
@@ -262,8 +376,13 @@ class WindowsAdapter(OnePasswordSession, Adapter):
         interaction = [] if prompts else ["-NonInteractive"]
         return [self.powershell, "-NoProfile", *interaction, "-File", str(self.consumers / name), *args]
 
+    def _prompts(self, mode: str, node: dict) -> bool:
+        # `asks` is separate from needing UAC, which the helper answered already.
+        asks = node.get("asks", node.get("interactive"))
+        return mode == "apply" and self._attended and bool(asks)
+
     def _argv(self, mode: str, node: dict) -> Optional[List[str]]:
-        kind, prompts = node.get("kind"), mode == "apply" and bool(node.get("interactive"))
+        kind, prompts = node.get("kind"), self._prompts(mode, node)
         if kind == "path-item":
             return self._script("path-item.ps1", "-Mode", mode, "-Directory", node["args"][0], prompts=False)
         if kind == "bin-script":
@@ -295,6 +414,11 @@ class WindowsAdapter(OnePasswordSession, Adapter):
         args = list(node.get("args", []))
         if kind in {"ssh-config", "unison-profiles"}:
             args = [str(self.root / args[0])] if args else []
+        elif kind == "managed-file":
+            args = [self.bundle_path(args[0]), args[1]]
+        elif kind == "wireguard-client-tunnel":
+            # The exported record and key are optional.
+            args = args[:8] + [self.bundle_path(args[8]) if len(args) > 8 else ""]
         elif kind == "desktop-wallpaper":
             args = [str(self.root / args[0]), args[1]]
         elif kind == "ssh-identity":
@@ -327,7 +451,7 @@ class WindowsAdapter(OnePasswordSession, Adapter):
         if node.get("kind") == "clear-apps":
             return self.apply_clear_apps(node)
         argv = self._argv("apply", node)
-        return process.consumer_apply(argv, env=self._consumer_env(node)) if argv else None
+        return process.consumer_apply(argv, env=self._run_env(node)) if argv else None
 
     def replace(self, node: dict) -> Optional[Result]:
         argv = self._argv("replace", node)
@@ -346,11 +470,109 @@ class WindowsAdapter(OnePasswordSession, Adapter):
                 return Result(CONVERGED, f"found {launch[6:]}")
         return Result(FAILED, f"not found at {launch}")
 
+    # -- export (docs/specs/export.md) ------------------------------------------
+    def install_id(self) -> str:
+        """Changes when Windows is reinstalled."""
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Cryptography", 0,
+                                winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+                return str(winreg.QueryValueEx(key, "MachineGuid")[0])
+        except (ImportError, OSError):
+            return ""
+
+    def nothing_to_export(self, node: dict) -> Optional[Result]:
+        if not node["export"].get("private_key"):
+            return None
+        tunnel = node["args"][0]
+        code, _, _ = process.capture(["sc.exe", "query", f"WireGuardTunnel${tunnel}"], timeout=30)
+        if code == 0:
+            return Result(MISSING, f"a {tunnel} tunnel exists that MachineConfigs did not create; "
+                                   "save its key and address by hand before a reset")
+        if code == 1060:  # no such service
+            # Deactivating a tunnel deletes its service and keeps its key, where only SYSTEM can look.
+            if not self._wireguard_installed():
+                return None
+            return Result(MISSING, f"MachineConfigs has no record of a {tunnel} tunnel, and a deactivated one can't "
+                                   "be ruled out; check the WireGuard app and save its key and address by hand")
+        return Result(FAILED, f"could not tell whether a {tunnel} tunnel exists (sc exit {code})")
+
+    @staticmethod
+    def _wireguard_installed() -> bool:
+        return (Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "WireGuard" / "wireguard.exe").is_file()
+
+    def export_state_problem(self, node: dict, local: Dict[str, bytes]) -> Optional[Result]:
+        """A tunnel edited in the WireGuard app no longer matches its record."""
+        tunnel = node["args"][0]
+        try:
+            record = json.loads(local[node["export"]["files"][0]].decode("utf-8-sig"))
+            recorded = str(record["address"]).split("/")[0]
+        except (ValueError, KeyError, TypeError):
+            return Result(FAILED, f"the {tunnel} client record is unreadable")
+        if not re.fullmatch(r"[A-Za-z0-9_=+.-]{1,15}", tunnel):
+            return Result(FAILED, "invalid tunnel name")
+        code, stdout, _ = process.capture([
+            self.powershell, "-NoProfile", "-NonInteractive", "-Command",
+            f"(Get-NetIPAddress -InterfaceAlias '{tunnel}' -AddressFamily IPv4 -ErrorAction SilentlyContinue).IPAddress"],
+            timeout=30)
+        live = stdout.split() if code == 0 else []
+        if live and recorded not in live:
+            return Result(FAILED, f"{tunnel} uses {', '.join(live)}, but its record says {recorded}; "
+                                  "it was changed outside MachineConfigs, so save it by hand")
+        return None
+
+    def export_key_matches(self, node: dict, local: Dict[str, bytes], saved: bytes) -> bool:
+        """Compare without elevation: the saved key's public half is the recorded one."""
+        try:
+            recorded = json.loads(local[node["export"]["files"][0]].decode("utf-8-sig"))["public_key"]
+            private = saved.decode("ascii").strip()
+        except (ValueError, KeyError, TypeError):
+            return False
+        return bool(WIREGUARD_KEY.fullmatch(private)) and self._public_key(private) == recorded
+
+    def _public_key(self, private: str) -> Optional[str]:
+        wg = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "WireGuard" / "wg.exe"
+        try:
+            # The key goes on stdin, never argv.
+            done = subprocess.run([str(wg), "pubkey"], input=(private + "\n").encode("ascii"),
+                                  capture_output=True, timeout=30, check=False)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise OSError(f"wg.exe could not check the key ({type(error).__name__})") from None
+        return done.stdout.decode("ascii", "replace").strip() if done.returncode == 0 else None
+
+    def read_export_key(self, node: dict, local: Dict[str, bytes]) -> Tuple[Optional[bytes], Result]:
+        code, stdout, stderr = process.capture(self._script("wireguard-export.ps1", prompts=False),
+                                               env=self._run_env(node))
+        if code != 0:
+            status = status_for_exit_code(code)
+            detail = process.last_line(stderr) or f"could not read the key (exit {code})"
+            return None, Result(FAILED if status == CONVERGED else status, detail)
+        # stdout is the key: never let it reach a Result.
+        secret = (process.last_line(stdout) + "\n").encode("utf-8")
+        if not self.export_key_matches(node, local, secret):
+            return None, Result(FAILED, "the key that was read does not match the tunnel's record; nothing was written")
+        return secret, Result(CONVERGED, "key read")
+
     # -- readiness ----------------------------------------------------------------
+    def apply_readiness(self, node: dict) -> Optional[Result]:
+        if node.get("kind") != "wireguard-path":
+            return super().apply_readiness(node)
+        # Right after a tunnel starts, its handshake and route take a few seconds.
+        deadline = time.monotonic() + 30
+        while True:
+            result = self.probe_readiness(node)
+            if result.status == CONVERGED or time.monotonic() >= deadline:
+                return result
+            time.sleep(3)
+
     def probe_readiness(self, node: dict) -> Result:
         check = node.get("kind")
         if check == "onepassword-session":
             return self._probe_op_session()
+        if check == "export-store":
+            return readiness.check_store(node.get("roots", {}))
+        if check == "unison-reset-ready":
+            return readiness.check_unison(int((node.get("args") or ["24"])[0]))
         if check == "wireguard-path":
             names = ("TunnelName", "Server", "Port", "HandshakeMaxAgeSeconds")
             args = [part for name, value in zip(names, node.get("args", [])) for part in (f"-{name}", value)]

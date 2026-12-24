@@ -56,7 +56,8 @@ class Adapter:
             if tuple(map(int, version.groups())) < (2, 52, 0):
                 return Result(MISSING, f"{hub}: Unison {version.group(0)} is older than 2.52.0; update manually")
             return Result(CONVERGED, f"{hub}: unattended SSH and Unison {version.group(0)} ready")
-        if kind in {"onepassword-session", "wireguard-path", "filevault-unattended-boot"}:
+        if kind in {"onepassword-session", "wireguard-path", "filevault-unattended-boot",
+                    "export-store", "unison-reset-ready"}:
             return self.probe_readiness(node)
         return self.probe_configuration(node)
 
@@ -108,6 +109,22 @@ class Adapter:
         return None
 
     # -- lifecycle -----------------------------------------------------------
+    # True where nothing after stage 2 can ask (Windows, with the helper).
+    walk_away = False
+
+    def begin(self, mode: str, nodes: Sequence[dict], interactive: bool) -> None:
+        """Before the first change of an apply or export, for example to get approval once."""
+
+    def already_elevated(self) -> bool:
+        return False
+
+    def ensure_session(self) -> Optional[Result]:
+        """Before a secret reader: None, or the result of signing in again."""
+        return None
+
+    def leave_attended(self) -> None:
+        """Stage 2 is over: release what only stages 1 and 2 may use."""
+
     def finish(self) -> None:
         """Release run-scoped state. Called once after every audit/apply run."""
 

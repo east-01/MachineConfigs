@@ -23,10 +23,9 @@ configurations:
       kind: package
       provider: winget
       package: Audacity.Audacity
+      elevated_install: true
       launch: aumid@{6D809377-6AF0-444B-8957-A3773F02200E}\Audacity\Audacity.exe
-      verify:
-        files: ['%ProgramFiles%\Audacity\Audacity.exe']
-        note: Path seen on Ethan-Desktop, Windows 11 build 26200, on 2026-12-16.
+      # Runtime path has not been consistently verified on the rollout laptop.
     macos: {kind: package, provider: homebrew-cask, package: audacity}
     linux: {kind: package, provider: apt, package: audacity}
   package.blender:
@@ -34,6 +33,7 @@ configurations:
       kind: package
       provider: winget
       package: BlenderFoundation.Blender
+      elevated_install: true
       verify:
         files: ['%ProgramFiles%\Blender Foundation\Blender *\blender.exe']
         note: Path seen on winvm, Windows 11 build 26300, on 2026-12-16. The installer doesn't add it to PATH.
@@ -52,6 +52,7 @@ configurations:
       kind: package
       provider: winget
       package: Creality.CrealityPrint
+      elevated_install: true
       # The Start menu ID includes the version; update it with a major release.
       launch: aumid@{6D809377-6AF0-444B-8957-A3773F02200E}\Creality\Creality Print 7.1\CrealityPrint.exe
       verify:
@@ -63,6 +64,7 @@ configurations:
       kind: package
       provider: winget
       package: FreeCAD.FreeCAD
+      elevated_install: true
       verify:
         # Machine-wide on Ethan-Desktop; per-user on winvm (its folder seen there).
         files: ['%ProgramFiles%\FreeCAD *\bin\freecad.exe', '%LOCALAPPDATA%\Programs\FreeCAD *\bin\freecad.exe']
@@ -79,11 +81,18 @@ configurations:
         note: Path seen on Windows 11 build 26200 on 2026-12-10.
     macos: {kind: package, provider: manual, url: 'https://miktex.org/download'}
     linux: {kind: package, provider: manual, url: 'https://miktex.org/download'}
+  package.paintdotnet:
+    windows:
+      kind: package
+      provider: winget
+      package: dotPDN.PaintDotNet
+      elevated_install: true
   package.unity-hub:
     windows:
       kind: package
       provider: winget
       package: Unity.UnityHub
+      elevated_install: true
       launch: aumid@com.unity3d.unityhub
       # No automated check: on winvm (2026-12-16) winget reported it installed
       # while no Unity Hub.exe existed anywhere, so the result is verified by hand.

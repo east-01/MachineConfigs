@@ -6,7 +6,8 @@
 - Configuration must be idempotent. Normal runs never upgrade all packages or remove unmanaged software.
 - Destructive/disruptive operations require explicit authorization. Dry-run and verification are read-only.
 - Validate machine identity, OS, and architecture before mutations. Never invent unique hardware identifiers.
-- Elevate only individual operations that require it; never run the framework wholesale as administrator.
+- Elevate only individual operations that require it; never run the framework wholesale as administrator. One exception is approved: one UAC prompt per Windows run starts the hardened elevated helper, which runs only allowlisted operations from the approved plan (`docs/specs/unattended-apply.md`). Nothing else may start UAC.
+- Tests never elevate or change the machine they run on. Windows harnesses use `distpy/tests/windows_guard.py`.
 - Missing applications, unsupported targets, manual steps, failures and unresolved state must be reported. Do not claim convergence while required state is unresolved.
 - Secrets must never be committed or logged. Do not bypass platform privacy or authorization controls.
 - New modules require verification logic, documented unsupported/manual settings, and tests.

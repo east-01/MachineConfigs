@@ -12,7 +12,7 @@ param(
     [string]$Bump,
 
     [Parameter()]
-    [ValidateSet('finish', 'usb', 'scp')]
+    [ValidateSet('finish', 'usb', 'scp', 'local')]
     [string]$Delivery,
 
     [Parameter()]
@@ -28,7 +28,18 @@ param(
     [switch]$NonInteractive,
 
     [Parameter()]
-    [switch]$Overwrite
+    [switch]$Overwrite,
+
+    [Parameter()]
+    [switch]$AllowPartial,
+
+    # Skip all external payloads, including checks of mapped network drives.
+    [Parameter()]
+    [switch]$Offline,
+
+    # Build the bundle that will export this machine: saved keys may be absent.
+    [Parameter()]
+    [switch]$BeforeExport
 )
 
 $ErrorActionPreference = 'Stop'
@@ -38,7 +49,7 @@ $BuildVenv = Join-Path $PythonTools '.venv-build'
 $PythonLauncher = Get-Command py.exe -ErrorAction SilentlyContinue
 if (-not $PythonLauncher) {
     Write-Host 'Python 3 was not found. Install Python 3 from https://www.python.org/downloads/windows/ and enable the Python launcher.'
-    Read-Host 'Press Enter to close'
+    if (-not $NonInteractive) { Read-Host 'Press Enter to close' }
     exit 2
 }
 
@@ -48,16 +59,19 @@ if (-not (Test-Path -LiteralPath $VenvPython -PathType Leaf)) {
     & $PythonLauncher.Source -3 -m venv $BuildVenv
     if ($LASTEXITCODE -ne 0) {
         Write-Host 'Could not create the build environment.'
-        Read-Host 'Press Enter to close'
+        if (-not $NonInteractive) { Read-Host 'Press Enter to close' }
         exit $LASTEXITCODE
     }
 }
 
 Write-Host 'Checking/installing pinned build dependencies...'
-& $VenvPython -m pip install --disable-pip-version-check -q -r (Join-Path $PythonTools 'requirements-build.txt')
+$PipArgs = @('install', '--disable-pip-version-check', '-q', '-r', (Join-Path $PythonTools 'requirements-build.txt'))
+if ($Offline) { $PipArgs += '--no-index' }
+& $VenvPython -m pip @PipArgs
 if ($LASTEXITCODE -ne 0) {
     Write-Host 'Could not prepare Python build dependencies.'
-    Read-Host 'Press Enter to close'
+    if ($Offline) { Write-Host 'Prepare the pinned build dependencies once while online before using -Offline.' }
+    if (-not $NonInteractive) { Read-Host 'Press Enter to close' }
     exit $LASTEXITCODE
 }
 
@@ -71,11 +85,14 @@ if ($SshTarget) { $PythonArgs += @('--ssh-target', $SshTarget) }
 if ($OutputRoot) { $PythonArgs += @('--output-root', $OutputRoot) }
 if ($NonInteractive) { $PythonArgs += '--non-interactive' }
 if ($Overwrite) { $PythonArgs += '--overwrite' }
+if ($AllowPartial) { $PythonArgs += '--allow-partial' }
+if ($Offline) { $PythonArgs += '--offline' }
+if ($BeforeExport) { $PythonArgs += '--before-export' }
 
 & $VenvPython @PythonArgs
 $BuildExitCode = $LASTEXITCODE
 if ($BuildExitCode -ne 0) {
     Write-Host "Build exited with status $BuildExitCode."
 }
-Read-Host 'Press Enter to close'
+if (-not $NonInteractive) { Read-Host 'Press Enter to close' }
 exit $BuildExitCode

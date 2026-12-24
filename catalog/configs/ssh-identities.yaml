@@ -12,3 +12,8 @@ configurations:
       identity: id_ed25519
       comment: mulle@winvm
       source: {type: external-file, root: machine-secrets, path: sshkeys/default}
+      # Export writes back to that source. Each exporting profile sets source_path.
+      export:
+        unique: true
+        from: '%USERPROFILE%\.ssh'
+        files: [id_ed25519, id_ed25519.pub]

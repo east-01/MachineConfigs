@@ -4,3 +4,5 @@ configurations:
     windows:
       kind: private-connection
       trusted_networks: []
+      # The trusted network is the tunnel's: it exists only once the tunnel is up.
+      requires: [wireguard.talos-tunnel]

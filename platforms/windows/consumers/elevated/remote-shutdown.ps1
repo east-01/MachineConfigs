@@ -3,21 +3,28 @@ $consumers = Split-Path -Parent $PSScriptRoot
 . (Join-Path $consumers 'ssh-keys-lib.ps1')
 . (Join-Path $consumers 'remote-shutdown-lib.ps1')
 
-$account, $config, $keyFile = [string]$Request.Account, [string]$Request.ServerConfig, [string]$Request.KeyFile
+$account = [string]$Request.Account
 if (-not (Test-ShutdownAccountName $account) -or -not (Test-AllowedFrom $Request.AllowedFrom)) {
     return @{ Code = 2; Message = 'invalid account or allowed addresses.' }
 }
-# Only the key line this step would build itself, so the request cannot add options.
-$key = Read-ShutdownKey ([string]$Request.KeyLine -replace '^from="[^"]*",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty ', '')
-if ($key.Problem -or (New-ShutdownKeyLine $Request.AllowedFrom $key.Key) -cne $Request.KeyLine) {
-    return @{ Code = 2; Message = 'the key line is not one this step builds.' }
+# A bare public key: the options and every path are built here.
+$key = Read-ShutdownKey ([string]$Request.Key)
+if ($key.Problem -or [string]$Request.Key -cne $key.Key -or $key.Key -match '[\r\n]' -or $key.Key -notmatch '^(ssh-|ecdsa-|sk-)') {
+    return @{ Code = 2; Message = 'the request must hold one public key without options.' }
 }
+$keyLine = New-ShutdownKeyLine $Request.AllowedFrom $key.Key
+$serverRoot = Join-Path $env:ProgramData 'ssh'
+$config = Join-Path $serverRoot 'sshd_config'
+$keyFile = Join-Path $serverRoot "${account}_authorized_keys"
+$marker = Join-Path $ManagedRoot 'ssh\remote-shutdown.json'
 foreach ($path in (Split-Path -Parent $config), $config, $keyFile) {
     if (Test-ReparsePoint $path) { return @{ Code = 5; Message = "$path is a link; review it manually." } }
 }
 
+Assert-AdminOnly (Split-Path -Parent $config), $config, $keyFile, "$config.mcfg-candidate", "$config.machineconfigs-backup", $marker
+
 # sshd_config first: nothing changes when the block cannot be placed.
-$recorded = Read-JsonFile $Request.Marker
+$recorded = Read-JsonFile $marker
 $original = [IO.File]::ReadAllText($config)
 $block = Get-ShutdownBlockState $original $account $recorded.block_sha256
 $drift = Get-ShutdownBlockDrift $block.State $config
@@ -121,7 +128,7 @@ namespace MachineConfigs {
 }
 [MachineConfigs.AccountRights]::Add([string]$user.SID, $ShutdownRights)
 
-Write-TextFile $keyFile ($Request.KeyLine + "`n")
+Write-TextFile $keyFile ($keyLine + "`n")
 Protect-ServerKeyFile $keyFile
 
 if ($changed) {
@@ -137,11 +144,11 @@ if ($changed) {
     }
 }
 
-Protect-ManagedDirectory (Split-Path -Parent $Request.Marker)
+Protect-ManagedDirectory (Split-Path -Parent $marker)
 $info = New-Object IO.FileInfo $keyFile
-Write-TextFile $Request.Marker (@{
+Write-TextFile $marker (@{
         account = $account; user_sid = [string]$user.SID; allowed_from = [string]$Request.AllowedFrom
-        key_sha256 = (Get-TextHash $Request.KeyLine); block_sha256 = (Get-TextHash (Get-ShutdownBlock $account))
+        key_sha256 = (Get-TextHash $keyLine); block_sha256 = (Get-TextHash (Get-ShutdownBlock $account))
         rights = $ShutdownRights; length = $info.Length
         # A string: JSON readers lose precision on a number this large.
         written_ticks = $info.LastWriteTimeUtc.Ticks.ToString()

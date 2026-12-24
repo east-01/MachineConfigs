@@ -15,6 +15,7 @@ import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from windows_guard import GUARD, FakeHelper  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 windows_only = unittest.skipUnless(os.name == "nt" and shutil.which("powershell.exe"), "Windows PowerShell only")
@@ -45,7 +46,8 @@ function Get-Service([string]$Name) {
 }
 function Set-Service { }
 function Start-Service { }
-function Start-Process([string]$FilePath, $ArgumentList, [switch]$Wait, [switch]$PassThru) {
+function Start-Process([string]$FilePath, $ArgumentList, [switch]$NoNewWindow, [switch]$Wait, [switch]$PassThru) {
+    if (-not $NoNewWindow) { throw 'elevated steps must not use ShellExecute' }
     if ($ArgumentList -match '^/installtunnelservice') { [IO.File]::WriteAllText($global:running, 'x') }
     else { [IO.File]::Delete($global:running) }
     [pscustomobject]@{ ExitCode = 0 }
@@ -122,11 +124,8 @@ function Read-Host {
 function Start-Process {
     param([string]$FilePath, $ArgumentList, $Verb, [switch]$NoNewWindow, [switch]$Wait, [switch]$PassThru)
     [IO.File]::AppendAllText((State 'ran'), "$FilePath|$ArgumentList`n")
-    if ($ArgumentList -match '-WorkDirectory "([^"]+)"') {
-        [IO.File]::Delete((State 'machine')); [IO.File]::WriteAllText((State 'policy'), '1')
-        [IO.File]::WriteAllText((Join-Path $Matches[1] 'result.json'), '{"Code": 0, "Message": "ok"}')
-    }
-    elseif (-not $env:FAKE_STUCK) { [IO.File]::Delete((State $(if ($ArgumentList -match 'allusers') { 'machine' } else { 'user' }))) }
+    if ($Verb) { throw "TEST GUARD: refused -Verb $Verb." }
+    if (-not $env:FAKE_STUCK) { [IO.File]::Delete((State $(if ($ArgumentList -match 'allusers') { 'machine' } else { 'user' }))) }
     $process = [pscustomobject]@{ ExitCode = 0 }
     $process | Add-Member ScriptMethod WaitForExit { param($ms) $true } -PassThru
 }
@@ -147,12 +146,8 @@ function Get-CimInstance([string]$ClassName, [string]$Filter) {
 function Get-Service([string]$Name) { if ([IO.File]::Exists((State 'restarted'))) { [pscustomobject]@{ Name = $Name } } }
 function Start-Process {
     param([string]$FilePath, $ArgumentList, $Verb, [switch]$NoNewWindow, [switch]$Wait, [switch]$PassThru)
+    if ($Verb) { throw "TEST GUARD: refused -Verb $Verb." }
     [IO.File]::AppendAllText((State 'ran'), "$FilePath $ArgumentList`n")
-    if ($ArgumentList -match '-WorkDirectory "([^"]+)"') {
-        $null = [IO.Directory]::CreateDirectory("$env:ProgramFiles\WSL")
-        [IO.File]::WriteAllText("$env:ProgramFiles\WSL\wsl.exe", ''); [IO.File]::WriteAllText((State 'feature'), '1')
-        [IO.File]::WriteAllText((Join-Path $Matches[1] 'result.json'), '{"Code": 0, "Message": "ok"}')
-    }
     $process = [pscustomobject]@{ ExitCode = [int]$env:FAKE_EXIT; Handle = 1 }
     $process | Add-Member ScriptMethod WaitForExit { param($ms) $true } -PassThru
 }
@@ -195,10 +190,7 @@ function Restart-Service { Note 'restart'; if ($env:FAKE_RESTART -eq 'fail') { t
 function Start-Service { Note 'start' }
 function Start-Process {
     param([string]$FilePath, $ArgumentList, $Verb, [switch]$NoNewWindow, [switch]$Wait, [switch]$PassThru)
-    if ($ArgumentList -match '-WorkDirectory "([^"]+)"') {
-        [IO.File]::Copy((Join-Path $Matches[1] 'request.json'), (State 'request.json'), $true)
-        [IO.File]::WriteAllText((Join-Path $Matches[1] 'result.json'), '{"Code": 0, "Message": "ok"}')
-    }
+    if ($Verb) { throw "TEST GUARD: refused -Verb $Verb." }
     [pscustomobject]@{ ExitCode = 0 }
 }
 if (-not ('MachineConfigs.AccountRights' -as [type])) {
@@ -237,12 +229,21 @@ class ConsumerTests(unittest.TestCase):
         for name in ("ProgramData", "ProgramFiles", "UserProfile", "LocalAppData", "AppData"):
             (self.base / name).mkdir()
             self.env[name.upper()] = str(self.base / name)
+        for name in [key for key in self.env if key.startswith("MCFG_")]:
+            del self.env[name]
+
+    def helper(self, handler=lambda request: {"Code": 0, "Message": "ok"}, node="test.node"):
+        """An elevated helper stand-in: nothing it is asked to do touches the machine."""
+        fake = FakeHelper(self.base / "session.json", handler)
+        self.addCleanup(fake.stop)
+        self.env.update(MCFG_HELPER=str(fake.session), MCFG_NODE=node)
+        return fake
 
     def powershell(self, script):
         path = self.base / "harness.ps1"  # a file: -Command has a length limit
         # Windows resets ProgramFiles for every new process, so redirect again here.
         redirect = "".join(f"$env:{name} = '{self.base / name}'\n" for name in ("ProgramFiles", "ProgramData"))
-        path.write_text(redirect + script, encoding="utf-8")
+        path.write_text(GUARD + redirect + script, encoding="utf-8")
         result = subprocess.run(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(path)],
             env=self.env, cwd=self.base, capture_output=True, text=True, timeout=120)
@@ -259,6 +260,9 @@ class ConsumerTests(unittest.TestCase):
 . '{CONSUMERS / 'lib.ps1'}'
 function Protect-ManagedDirectory([string]$Path) {{ [IO.Directory]::CreateDirectory($Path) | Out-Null }}
 function Protect-ServerKeyFile([string]$Path) {{ }}
+# The temporary folders belong to this unelevated user; TrustTests tests the real checks.
+function Protect-Directory([string]$Path) {{ [IO.Directory]::CreateDirectory($Path) | Out-Null }}
+function Assert-AdminOnly([string[]]$Paths) {{ }}
 {fakes}
 try {{ $result = @(& '{CONSUMERS / 'elevated' / name}' -Request (Read-JsonFile '{request_path}'))[-1] }}
 catch {{ $result = @{{ Code = 1; Message = $_.Exception.Message }} }}
@@ -340,25 +344,15 @@ function Set-NetConnectionProfile { param([int]$InterfaceIndex, [string]$Network
             with self.subTest(script=script.name):
                 self.assertNotRegex(script.read_text(encoding="utf-8"), r"(?i)\[hashtable\]\s*\$Request")
 
-    def test_private_connection_sends_the_networks_themselves_to_the_elevated_step(self):
-        # Regression: @(ConvertFrom-Json ...) nested the list, so the request read
-        # {"Networks": [{"value": [...], "Count": 1}]}, matched nothing, and changed nothing.
-        sent = self.base / "request.json"
-        fakes = self.PRIVATE_CONNECTION_FAKES.replace("__CATEGORY__", "Public") + rf"""
-# The real Invoke-Elevated writes request.json; keep a copy and answer for the UAC child.
-function Start-Process {{
-    param([string]$FilePath, $ArgumentList, $Verb, [switch]$NoNewWindow, [switch]$Wait, [switch]$PassThru)
-    if ($ArgumentList -match '-WorkDirectory "([^"]+)"') {{
-        Copy-Item -LiteralPath (Join-Path $Matches[1] 'request.json') -Destination '{sent}'
-        [IO.File]::WriteAllText((Join-Path $Matches[1] 'result.json'), '{{"Code": 0, "Message": "ok"}}')
-    }}
-    [pscustomobject]@{{ ExitCode = 0 }}
-}}
-"""
+    def test_private_connection_request_leaves_the_networks_to_the_plan(self):
+        fakes = self.PRIVATE_CONNECTION_FAKES.replace("__CATEGORY__", "Public")
+        helper = self.helper(node="network.private-connection")
         networks = [{"profile_name": "TalosVPN", "interface_alias": "TalosVPN", "ipv4_subnet": "10.8.0.0/24"}]
         encoded = base64.b64encode(json.dumps(networks).encode()).decode()
         self.consumer("private-connection.ps1", f"-Mode apply -ConfigId n -NetworksBase64 {encoded}", fakes)
-        self.assertEqual(json.loads(sent.read_text(encoding="utf-8-sig"))["Networks"], networks)
+        sent, = helper.requests
+        self.assertEqual((sent["node"], sent["operation"], sent["values"]),
+                         ("network.private-connection", "private-connection", {}))
 
     def test_private_connection_elevated_step_fails_when_nothing_matches(self):
         fakes = self.PRIVATE_CONNECTION_FAKES.replace("__CATEGORY__", "Public") + r"""
@@ -804,7 +798,9 @@ function Get-Acl {
             self.skipTest("the test account is not an administrator")
         self.assertEqual(self.consumer("ssh-authorized-keys.ps1", f"{self.KEYS} verify")[0], 4)
         code, output = self.operation("authorized-keys.ps1", {
-            "Destination": str(target), "Marker": str(marker), "Keys": self.KEY_A, "SourceHash": "h"})
+            # Ignored: the step derives its own paths.
+            "Destination": str(self.base / "elsewhere"), "Keys": self.KEY_A})
+        self.assertFalse((self.base / "elsewhere").exists())
         self.assertEqual(code, 0, output)
         self.assertEqual(target.read_text(), f"{self.KEY_B}\n{self.KEY_A}\n")
         code, output = self.consumer("ssh-authorized-keys.ps1", f"{self.KEYS} verify")
@@ -893,15 +889,26 @@ $pins = @(ConvertFrom-PinList @({listing}))
 function Get-ItemProperty { return $null }
 function Get-StartApps { [pscustomobject]@{ AppID = 'A' } }
 function Export-StartLayout { throw 'must not be called' }
-function Invoke-Elevated { @{ Code = 0; Message = 'applied' } }
 """
+        # Not a fake Invoke-Elevated: lib.ps1 would replace it.
+        helper = self.helper(node="desktop.pinned-apps")
         code, output = self.consumer("pinned-apps.ps1", arguments, fakes)
         self.assertEqual(code, 0, output)
+        self.assertEqual([(item["operation"], item["values"]) for item in helper.requests], [("pinned-apps", {})])
         self.assertIn('Start layout was not backed up', output)
         self.assertNotIn('must not be called', output)
 
     # -- OneDrive --------------------------------------------------------------
     def onedrive(self, mode):
+        if "MCFG_HELPER" not in self.env:
+            def remove(request):
+                state = self.base / "ProgramData"
+                (state / "machine").unlink(missing_ok=True)
+                (state / "policy").write_text("1")
+                with (state / "ran").open("a") as stream:
+                    stream.write(f"helper|-Operation {request['operation']}\n")
+                return {"Code": 0, "Message": "ok"}
+            self.helper(remove, "windows.clear-apps")
         return self.consumer("strip-onedrive.ps1", f"-ConfigId o -Mode {mode}", ONEDRIVE)
 
     def onedrive_state(self, name, text="1"):
@@ -1108,6 +1115,16 @@ function Invoke-Elevated { @{ Code = 0; Message = 'applied' } }
 
     # -- WSL -------------------------------------------------------------------
     def wsl(self, mode):
+        if "MCFG_HELPER" not in self.env:
+            def install(request):
+                program = self.base / "ProgramFiles" / "WSL"
+                program.mkdir(exist_ok=True)
+                (program / "wsl.exe").write_text("")
+                (self.base / "ProgramData" / "feature").write_text("1")
+                with (self.base / "ProgramData" / "ran").open("a") as stream:
+                    stream.write("installed\n")
+                return {"Code": 0, "Message": "ok"}
+            self.helper(install, "windows.wsl")
         return self.consumer("wsl.ps1", f"-ConfigId w -Mode {mode}", WSL)
 
     def test_wsl_waits_for_a_restart_before_it_converges(self):
@@ -1182,13 +1199,39 @@ function Invoke-Elevated { @{ Code = 0; Message = 'applied' } }
         return {"Tunnel": "T", "EndpointHost": "vpn.example", "EndpointPort": 51821, "AllowedIPs": "10.8.0.0/24",
                 "Keepalive": 25, "ServerKey": "A" * 43 + "="}
 
+    def enroll(self, request, address="10.8.0.23/32"):
+        """prepare, then enroll, in one session: the key is held only in its State."""
+        path = self.base / "request.json"
+        path.write_text(json.dumps(request), encoding="utf-8")
+        return self.powershell(f"""
+. '{CONSUMERS / 'lib.ps1'}'
+function Protect-ManagedDirectory([string]$Path) {{ [IO.Directory]::CreateDirectory($Path) | Out-Null }}
+function Assert-AdminOnly([string[]]$Paths) {{ }}
+{WIREGUARD}
+function Read-Host {{ throw 'an elevated step must never ask' }}
+$state = @{{}}
+$op = '{CONSUMERS / 'elevated' / 'wireguard-tunnel.ps1'}'
+$request = Read-JsonFile '{path}'
+$request | Add-Member -NotePropertyName Action -NotePropertyValue prepare -Force
+$request | Add-Member -NotePropertyName Address -NotePropertyValue '{address}' -Force
+try {{
+    $first = @(& $op -Request $request -State $state)[-1]
+    Write-Output "PUBLIC $($first.Data.PublicKey)"
+    $request.Action = 'enroll'
+    $result = @(& $op -Request $request -State $state)[-1]
+}}
+catch {{ $result = @{{ Code = 1; Message = $_.Exception.Message }} }}
+Write-Output "RESULT $($result.Code) $($result.Message)"
+exit $result.Code""")
+
     @needs_wg
     def test_enrollment_keeps_its_key_until_activated(self):
         request = self.wireguard_home()
         state = self.base / "ProgramData" / "MachineConfigs" / "wireguard"
-        self.env["FAKE_ANSWER"] = "n"
-        code, output = self.operation("wireguard-tunnel.ps1", request, WIREGUARD)
-        self.assertEqual(code, 4, output)
+        code, output = self.enroll(request)
+        self.assertEqual(code, 0, output)
+        self.assertIn("not activated", output)
+        self.assertFalse((self.base / "ProgramData" / "service-running").exists())
         client = json.loads((state / "T.client.json").read_text())
         configuration = (self.base / "ProgramData" / "seen.conf").read_text()
         private = configuration.split("PrivateKey = ")[1].split("\n")[0]
@@ -1202,8 +1245,7 @@ function Invoke-Elevated { @{ Code = 0; Message = 'applied' } }
                                      "function Get-Service { }")
         self.assertEqual(code, 4, output)
         self.assertIn("saved but not active", output)
-        self.env["FAKE_ANSWER"] = "y"
-        code, output = self.operation("wireguard-tunnel.ps1", request, WIREGUARD)
+        code, output = self.operation("wireguard-tunnel.ps1", {**request, "Action": "activate"}, WIREGUARD)
         self.assertEqual(code, 0, output)
         self.assertEqual(json.loads((state / "T.client.json").read_text()), client)
         stopped = "function Get-Service { [pscustomobject]@{ Status = 'Stopped'; StartType = 'Automatic' } }"
@@ -1215,8 +1257,8 @@ function Invoke-Elevated { @{ Code = 0; Message = 'applied' } }
     def test_changed_settings_keep_the_key_and_a_failure_restores_them(self):
         request = self.wireguard_home()
         store = self.base / "ProgramFiles" / "WireGuard" / "Data" / "Configurations"
-        self.env["FAKE_ANSWER"] = "y"
-        self.assertEqual(self.operation("wireguard-tunnel.ps1", request, WIREGUARD)[0], 0)
+        self.assertEqual(self.enroll(request)[0], 0)
+        self.assertEqual(self.operation("wireguard-tunnel.ps1", {**request, "Action": "activate"}, WIREGUARD)[0], 0)
         seen = self.base / "ProgramData" / "seen.conf"
         private = seen.read_text().split("PrivateKey = ")[1].split("\n")[0]
         # `wg show` needs a live tunnel, so only that call is answered by a fake.
@@ -1227,7 +1269,7 @@ function Invoke-Elevated { @{ Code = 0; Message = 'applied' } }
             "[string]$InputText = '') {\n",
             f"[string]$InputText = '') {{\n    if ($Arguments -like 'show *') {{ return '{private}' }}\n"),
             encoding="utf-8")
-        changed = {**request, "AllowedIPs": "10.8.0.0/24,10.13.0.0/24"}
+        changed = {**request, "Action": "update", "AllowedIPs": "10.8.0.0/24,10.13.0.0/24"}
 
         def update(**env):
             self.env.update(env)
@@ -1254,11 +1296,11 @@ function Invoke-Elevated { @{ Code = 0; Message = 'applied' } }
     def test_unencrypted_configuration_is_deleted(self):
         request = self.wireguard_home()
         self.env["FAKE_ENCRYPT"] = "no"
-        code, output = self.operation("wireguard-tunnel.ps1", request, WIREGUARD)
+        code, output = self.enroll(request)
         self.assertEqual(code, 1, output)
         self.assertIn("did not encrypt", output)
         self.assertEqual(list((self.base / "ProgramFiles/WireGuard/Data/Configurations").iterdir()), [])
-        self.assertFalse((self.base / "ProgramData/MachineConfigs").exists())
+        self.assertFalse(list((self.base / "ProgramData/MachineConfigs").rglob("*.json")))
 
     def test_a_hand_made_tunnel_is_left_alone(self):
         fake = "function Get-Service { [pscustomobject]@{ Status = 'Running'; StartType = 'Automatic' } }"
@@ -1288,11 +1330,10 @@ function Invoke-Elevated { @{ Code = 0; Message = 'applied' } }
         return server
 
     def shutdown_request(self, key=None):
-        line = f'from="10.13.0.0/24",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty {key or self.KEY_A}'
-        server = self.base / "ProgramData" / "ssh"
-        return {"Account": "device-shutdown", "AllowedFrom": "10.13.0.0/24", "KeyLine": line,
-                "ServerConfig": str(server / "sshd_config"), "KeyFile": str(server / "device-shutdown_authorized_keys"),
-                "Marker": str(self.base / "ProgramData" / "MachineConfigs" / "ssh" / "remote-shutdown.json")}
+        return {"Account": "device-shutdown", "AllowedFrom": "10.13.0.0/24", "Key": key or self.KEY_A}
+
+    def shutdown_line(self):
+        return f'from="10.13.0.0/24",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty {self.KEY_A}'
 
     def ran(self):
         path = self.base / "ProgramData" / "ran"
@@ -1331,12 +1372,12 @@ function Invoke-Elevated { @{ Code = 0; Message = 'applied' } }
 . '{CONSUMERS / 'lib.ps1'}'
 . '{CONSUMERS / 'remote-shutdown-lib.ps1'}'
 $old = (Get-ShutdownBlock 'device-shutdown') -replace "`n    AuthenticationMethods publickey", ''
-$marker = Read-JsonFile '{request["Marker"]}'
+$marker = Read-JsonFile '{self.base / "ProgramData/MachineConfigs/ssh/remote-shutdown.json"}'
 $marker.block_sha256 = Get-TextHash $old
 $info = Get-Item -LiteralPath '{server / "sshd_config"}'
 $marker.length = $info.Length
 $marker.written_ticks = $info.LastWriteTimeUtc.Ticks.ToString()
-[IO.File]::WriteAllText('{request["Marker"]}', ($marker | ConvertTo-Json))""")
+[IO.File]::WriteAllText('{self.base / "ProgramData/MachineConfigs/ssh/remote-shutdown.json"}', ($marker | ConvertTo-Json))""")
         self.assertEqual(code, 0, output)
         code, output = self.consumer("remote-shutdown.ps1", f"{self.SHUTDOWN_ARGS} verify", SHUTDOWN)
         self.assertEqual(code, 4, output)
@@ -1372,7 +1413,7 @@ $marker.written_ticks = $info.LastWriteTimeUtc.Ticks.ToString()
         rights = (self.base / "ProgramData" / "rights").read_text()
         self.assertEqual(rights.split(), ["S-1-5-21-1-2-3-1001", "SeShutdownPrivilege,SeRemoteShutdownPrivilege,"
                                           "SeDenyInteractiveLogonRight,SeDenyRemoteInteractiveLogonRight"])
-        self.assertEqual((server / "device-shutdown_authorized_keys").read_text(), request["KeyLine"] + "\n")
+        self.assertEqual((server / "device-shutdown_authorized_keys").read_text(), self.shutdown_line() + "\n")
         config = (server / "sshd_config").read_bytes()
         self.assertTrue(config.startswith(self.STOCK_SSHD))
         self.assertTrue(config.endswith(b"    X11Forwarding no\r\n# END MachineConfigs remote-shutdown\r\n"))
@@ -1394,12 +1435,12 @@ $marker.written_ticks = $info.LastWriteTimeUtc.Ticks.ToString()
         code, output = self.consumer("remote-shutdown.ps1", f"{self.SHUTDOWN_ARGS} apply", SHUTDOWN)
         self.assertEqual(code, 0, output)
         self.assertIn("unchanged", output)
-        self.assertFalse((self.base / "ProgramData" / "request.json").exists())
+        self.assertNotIn("MCFG_HELPER", self.env)  # with no helper, code 0 means nothing was elevated
         # A different allowed range or key file needs apply.
         code, output = self.consumer("remote-shutdown.ps1", self.SHUTDOWN_ARGS.replace(
             "10.13.0.0/24", "'10.13.0.10,10.13.0.12'") + " verify", SHUTDOWN)
         self.assertEqual(code, 4, output)
-        (server / "device-shutdown_authorized_keys").write_text(request["KeyLine"] + "\n# edited\n")
+        (server / "device-shutdown_authorized_keys").write_text(self.shutdown_line() + "\n# edited\n")
         code, output = self.consumer("remote-shutdown.ps1", f"{self.SHUTDOWN_ARGS} verify", SHUTDOWN)
         self.assertEqual(code, 4, output)
         self.assertIn("changed since the last apply", output)
@@ -1458,15 +1499,15 @@ $marker.written_ticks = $info.LastWriteTimeUtc.Ticks.ToString()
                 self.assertEqual(code, 4, output)
                 self.assertIn(text, output)
         (self.bin / "op.cmd").write_text(f"@echo {self.KEY_A}\n")
+        helper = self.helper(node="power.remote-shutdown")
         code, output = self.consumer("remote-shutdown.ps1", f"{self.SHUTDOWN_ARGS} apply", SHUTDOWN)
         self.assertEqual(code, 0, output)
         self.assertNotIn("AAAA", output)
-        request = json.loads((self.base / "ProgramData" / "request.json").read_text(encoding="utf-8-sig"))
-        self.assertEqual(request, self.shutdown_request())
-        # The elevated step builds the line itself and refuses any other.
-        for line in (request["KeyLine"].replace("no-pty ", "no-pty,command=\"x\" "),
-                     request["KeyLine"].replace("10.13.0.0/24", "0.0.0.0/0")):
-            code, output = self.operation("remote-shutdown.ps1", {**request, "KeyLine": line}, SHUTDOWN)
+        sent, = helper.requests
+        # Only the bare key: no line, options or paths.
+        self.assertEqual((sent["operation"], sent["values"]), ("remote-shutdown", {"Key": self.KEY_A}))
+        for key in (f'command="x" {self.KEY_A}', f"{self.KEY_A}\n{self.KEY_B}", f"{self.KEY_A}\rsecond"):
+            code, output = self.operation("remote-shutdown.ps1", self.shutdown_request(key), SHUTDOWN)
             self.assertEqual(code, 2, output)
 
 

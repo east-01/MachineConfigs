@@ -5,6 +5,9 @@ import shutil
 import socket
 import stat
 import subprocess
+import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
 
 ROOT_NAME = re.compile(r"[a-z][a-z0-9-]*\Z")
@@ -84,6 +87,58 @@ def assert_unlinked(path):
             raise ValueError(f"Linked source paths are refused: {part}")
 
 
+def configured_root(repo, root):
+    """Resolve the mapping without accessing the potentially disconnected share."""
+    hostname = socket.gethostname()
+    data = load_roots(repo)
+    machine = next((v for k, v in data["machines"].items() if k.lower() == hostname.lower()), {})
+    folder = machine.get("roots", {}).get(root)
+    error = f"Build machine {hostname!r}, source root {root!r}: edit distpy/source-roots.json"
+    if not folder:
+        raise ValueError(error + " (machine or root not listed).")
+    base = Path(folder)
+    if not base.is_absolute():
+        raise ValueError(error + " (root folder must be absolute).")
+    return base
+
+
+def resolve_root(repo, source):
+    base = configured_root(repo, source["root"])
+    if not base.is_dir():
+        raise ValueError(f"Build machine {socket.gethostname()!r}, source root {source['root']!r}: "
+                         "edit distpy/source-roots.json (root folder missing or not absolute).")
+    return base
+
+
+def _accessible(folder):
+    # A thread blocked in a network filesystem call cannot be cancelled.
+    # Put the filesystem access in a child process that can be stopped.
+    probe = subprocess.Popen(
+        [sys.executable, "-I", "-S", "-c",
+         "import os,sys; sys.exit(0 if os.path.isdir(sys.argv[1]) else 3)", str(folder)],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        probe.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        # Windows may wait for SMB I/O even after TerminateProcess. Unlike
+        # subprocess.run(timeout=...), don't hold up review while reaping it.
+        probe.kill()
+        threading.Thread(target=probe.wait, daemon=True).start()
+        return False
+    if probe.returncode not in (0, 3):
+        raise RuntimeError(f"External root probe failed (exit {probe.returncode}).")
+    return probe.returncode == 0
+
+
+def unavailable_roots(repo, names):
+    folders = {name: configured_root(repo, name) for name in sorted(set(names))}
+    if not folders:
+        return set()
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        checks = {folder: pool.submit(_accessible, folder) for folder in set(folders.values())}
+        return {name for name, folder in folders.items() if not checks[folder].result()}
+
+
 def resolve_source(repo, source):
     validate_source(source)
     if source["type"] not in FILE_TYPES:
@@ -91,16 +146,7 @@ def resolve_source(repo, source):
     if source["type"] == "repo-file":
         base = repo / "config"
     else:
-        hostname, root = socket.gethostname(), source["root"]
-        data = load_roots(repo)
-        machine = next((v for k, v in data["machines"].items() if k.lower() == hostname.lower()), {})
-        folder = machine.get("roots", {}).get(root)
-        error = f"Build machine {hostname!r}, source root {root!r}: edit distpy/source-roots.json"
-        if not folder:
-            raise ValueError(error + " (machine or root not listed).")
-        base = Path(folder)
-        if not base.is_absolute() or not base.is_dir():
-            raise ValueError(error + " (root folder missing or not absolute).")
+        base = resolve_root(repo, source)
     path = base.joinpath(*relative_path(source["path"]).parts)
     assert_unlinked(path.absolute())
     path.resolve().relative_to(base.resolve())

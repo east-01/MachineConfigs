@@ -69,13 +69,18 @@ for platform in build.PLATFORMS:
     })
 
 for profile_path in sorted((ROOT / "profiles").glob("*.json")):
-    profile = json.loads(profile_path.read_text(encoding="utf-8"))
+    profile_text = profile_path.read_text(encoding="utf-8")
+    if profile_text.strip() == "TODO":
+        # Retired profile placeholders are not profile documents.
+        continue
+    profile = json.loads(profile_text)
     name, identity = profile_path.name, profile["identity"]
     assert profile["schema_version"] == 2 and profile["id"] == profile_path.stem, name
     assert re.fullmatch(r"[a-z0-9-]+", profile["id"]), name
     assert identity["operating_system"] in build.PLATFORMS, name
     assert identity["architecture"] in {"arm64", "x64", "x86"}, name
     assert isinstance(identity["hostname"], str) and identity["hostname"], name
+    assert isinstance(profile.get("partial_profile", False), bool), name
     assert not {"application_groups", "application_includes", "application_excludes"} & profile.keys(), name
     if identity["operating_system"] == "windows":
         assert identity["architecture"] != "x86" and len(identity["hostname"]) <= 15, name
@@ -85,13 +90,13 @@ for profile_path in sorted((ROOT / "profiles").glob("*.json")):
     assert set(profile.get("configuration_settings", {})) <= configurations.keys(), name
     # The shared resolver below validates test-profile subjects and their
     # exact requires closure, including exclusions and derived pin nodes.
-    if profile.get("test_profile_for") is None:
+    if profile.get("test_profile_for") is None and not profile.get("partial_profile", False):
         assert "wireguard" in profile.get("configuration_groups", []), name
         if identity["operating_system"] == "windows":
             assert "windows-base" in profile.get("configuration_groups", []), name
     identifiers, definitions, sources = build.resolve_machine_selections_with_sources(profile)
     plan = build.build_execution_plan(
         profile["id"], identity["operating_system"], identifiers, definitions, sources)
-    assert plan["schema_version"] == 2 and all("type" not in node for node in plan["nodes"]), name
+    assert plan["schema_version"] == 3 and all("type" not in node for node in plan["nodes"]), name
 
 print(f"PASS: YAML catalogs and profiles validated; {len(configurations)} configurations.")

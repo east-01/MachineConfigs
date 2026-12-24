@@ -6,6 +6,7 @@ unison:
 
 # Every Windows installation.
 windows-base:
+  - package.windows-terminal
   - desktop.setup-launcher
   - windows.clear-apps
   - windows.disable-settings-sync

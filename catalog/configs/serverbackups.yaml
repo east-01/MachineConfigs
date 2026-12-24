@@ -1,0 +1,260 @@
+schema_version: 1
+configurations:
+  serverbackups.cache-directory:
+    linux:
+      kind: managed-directory
+      path: /var/cache/serverbackups
+      mode: "0755"
+
+  serverbackups.credentials:
+    linux:
+      kind: onepassword-item-import
+      vault: MachineConfigs
+      item: ResticPersonal
+      importer: serverbackups.importer
+      executable: /usr/local/lib/serverbackups/import_repository.py
+      arguments: ["--repository-id", "personal"]
+      state_directory: /etc/serverbackups/repositories/personal
+      state_files: [config.env, credentials.env, repository-password]
+      requires: [onepassword.session, serverbackups.importer]
+
+  serverbackups.golth-credentials:
+    linux:
+      kind: onepassword-item-import
+      vault: MachineConfigs
+      item: ResticGolth
+      importer: serverbackups.importer
+      executable: /usr/local/lib/serverbackups/import_repository.py
+      arguments: ["--repository-id", "golth"]
+      state_directory: /etc/serverbackups/repositories/golth
+      state_files: [config.env, credentials.env, repository-password]
+      requires: [onepassword.session, serverbackups.importer]
+
+  serverbackups.golth-policy:
+    linux:
+      kind: managed-file
+      source: {type: external-file, root: scripts, path: ServerBackups/config/golth-policy.json}
+      destination: /etc/serverbackups/policy.json
+      mode: "0644"
+
+  serverbackups.golth-timers:
+    linux:
+      kind: systemd-unit-state
+      units:
+        - serverbackups-system-backup-golth.timer
+        - serverbackups-router-backup.timer
+        - serverbackups-check@golth-system.timer
+        - serverbackups-full-check@golth-system.timer
+        - serverbackups-retention-golth-system.timer
+        - serverbackups-retention-router-config.timer
+      enabled:
+        - serverbackups-system-backup-golth.timer
+        - serverbackups-router-backup.timer
+        - serverbackups-check@golth-system.timer
+        - serverbackups-full-check@golth-system.timer
+        - serverbackups-retention-golth-system.timer
+        - serverbackups-retention-router-config.timer
+      active:
+        - serverbackups-system-backup-golth.timer
+        - serverbackups-router-backup.timer
+        - serverbackups-check@golth-system.timer
+        - serverbackups-full-check@golth-system.timer
+        - serverbackups-retention-golth-system.timer
+        - serverbackups-retention-router-config.timer
+      requires:
+        - serverbackups.golth-policy
+        - serverbackups.metrics-dropins
+        - serverbackups.router-staging-directory
+        - serverbackups.units
+        - serverbackups.golth-credentials
+        - serverbackups.router-credentials
+        - serverbackups.runner
+        - serverbackups.state-directory
+        - serverbackups.cache-directory
+        - serverbackups.lock-directory
+        - serverbackups.system-staging-directory
+
+  serverbackups.importer:
+    linux:
+      kind: managed-file
+      source: {type: external-file, root: scripts, path: ServerBackups/import_repository.py}
+      destination: /usr/local/lib/serverbackups/import_repository.py
+      mode: "0755"
+      requires: [package.python3]
+
+  serverbackups.lock-directory:
+    linux:
+      kind: managed-directory
+      path: /run/lock/serverbackups
+      mode: "0755"
+
+  serverbackups.metrics-directory:
+    linux:
+      kind: managed-directory
+      path: /var/lib/node_exporter/textfile_collector
+      mode: "0755"
+      preserve_permissions: true
+
+  serverbackups.metrics-dropins:
+    linux:
+      kind: systemd-dropins
+      source: {type: repo-file, path: serverbackups/metrics-dropins}
+      templates:
+        - serverbackups-backup@.service
+        - serverbackups-check@.service
+        - serverbackups-full-check@.service
+        - serverbackups-maintenance@.service
+        - serverbackups-router-backup.service
+        - serverbackups-system-backup@.service
+      requires: [serverbackups.units, serverbackups.metrics-directory]
+
+  serverbackups.router-credentials:
+    linux:
+      kind: onepassword-secure-files
+      vault: MachineConfigs
+      item: ServerBackupsRouter
+      destination: /etc/serverbackups/router
+      files:
+        private_key: id_ed25519
+        known_hosts: known_hosts
+      requires: [onepassword.session]
+
+  serverbackups.router-staging-directory:
+    linux:
+      kind: managed-directory
+      path: /var/lib/serverbackups/router-config
+      mode: "0700"
+
+  serverbackups.runner:
+    linux:
+      kind: managed-file
+      source: {type: external-file, root: scripts, path: ServerBackups/serverbackups.py}
+      destination: /usr/local/lib/serverbackups/serverbackups.py
+      mode: "0755"
+      requires: [package.python3, package.restic]
+
+  serverbackups.state-directory:
+    linux:
+      kind: managed-directory
+      path: /var/lib/serverbackups/state
+      mode: "0700"
+
+  serverbackups.system-staging-directory:
+    linux:
+      kind: managed-directory
+      path: /var/lib/serverbackups/system-inventory
+      mode: "0700"
+
+  serverbackups.talos-credentials:
+    linux:
+      kind: onepassword-item-import
+      vault: MachineConfigs
+      item: ResticTalos
+      importer: serverbackups.importer
+      executable: /usr/local/lib/serverbackups/import_repository.py
+      arguments: ["--repository-id", "talos"]
+      state_directory: /etc/serverbackups/repositories/talos
+      state_files: [config.env, credentials.env, repository-password]
+      requires: [onepassword.session, serverbackups.importer]
+
+  serverbackups.talos-policy:
+    linux:
+      kind: managed-file
+      source: {type: external-file, root: scripts, path: ServerBackups/config/talos-policy.json}
+      destination: /etc/serverbackups/policy.json
+      mode: "0644"
+
+  serverbackups.talos-timers:
+    linux:
+      kind: systemd-unit-state
+      units:
+        - serverbackups-system-backup-talos.timer
+        - serverbackups-check@talos-system.timer
+        - serverbackups-full-check@talos-system.timer
+        - serverbackups-retention-talos-system.timer
+      enabled:
+        - serverbackups-system-backup-talos.timer
+        - serverbackups-check@talos-system.timer
+        - serverbackups-full-check@talos-system.timer
+        - serverbackups-retention-talos-system.timer
+      active:
+        - serverbackups-system-backup-talos.timer
+        - serverbackups-check@talos-system.timer
+        - serverbackups-full-check@talos-system.timer
+        - serverbackups-retention-talos-system.timer
+      requires:
+        - serverbackups.talos-policy
+        - serverbackups.metrics-dropins
+        - serverbackups.system-staging-directory
+        - serverbackups.units
+        - serverbackups.talos-credentials
+        - serverbackups.runner
+        - serverbackups.state-directory
+        - serverbackups.cache-directory
+        - serverbackups.lock-directory
+
+  serverbackups.timers:
+    linux:
+      kind: systemd-unit-state
+      units:
+        - serverbackups-personal-core.timer
+        - serverbackups-personal-archive.timer
+        - serverbackups-personal-reproducible.timer
+        - serverbackups-check@personal-core.timer
+        - serverbackups-full-check@personal-core.timer
+        - serverbackups-retention-personal-core.timer
+        - serverbackups-retention-personal-archive.timer
+        - serverbackups-retention-personal-reproducible.timer
+      enabled:
+        - serverbackups-personal-core.timer
+        - serverbackups-personal-archive.timer
+        - serverbackups-personal-reproducible.timer
+        - serverbackups-check@personal-core.timer
+        - serverbackups-full-check@personal-core.timer
+        - serverbackups-retention-personal-core.timer
+        - serverbackups-retention-personal-archive.timer
+        - serverbackups-retention-personal-reproducible.timer
+      active:
+        - serverbackups-personal-core.timer
+        - serverbackups-personal-archive.timer
+        - serverbackups-personal-reproducible.timer
+        - serverbackups-check@personal-core.timer
+        - serverbackups-full-check@personal-core.timer
+        - serverbackups-retention-personal-core.timer
+        - serverbackups-retention-personal-archive.timer
+        - serverbackups-retention-personal-reproducible.timer
+      requires: [serverbackups.metrics-dropins]
+
+  serverbackups.units:
+    linux:
+      kind: systemd-units
+      source: {type: external-file, root: scripts, path: ServerBackups/deploy}
+      units:
+        - serverbackups-backup@.service
+        - serverbackups-check@.service
+        - serverbackups-check@.timer
+        - serverbackups-full-check@.service
+        - serverbackups-full-check@.timer
+        - serverbackups-maintenance@.service
+        - serverbackups-maintenance@.timer
+        - serverbackups-personal-archive.timer
+        - serverbackups-personal-core.timer
+        - serverbackups-personal-reproducible.timer
+        - serverbackups-retention-golth-system.timer
+        - serverbackups-retention-personal-archive.timer
+        - serverbackups-retention-personal-core.timer
+        - serverbackups-retention-personal-reproducible.timer
+        - serverbackups-retention-router-config.timer
+        - serverbackups-retention-talos-system.timer
+        - serverbackups-router-backup.service
+        - serverbackups-router-backup.timer
+        - serverbackups-system-backup-golth.timer
+        - serverbackups-system-backup-talos.timer
+        - serverbackups-system-backup@.service
+      requires:
+        - serverbackups.runner
+        - serverbackups.importer
+        - serverbackups.state-directory
+        - serverbackups.cache-directory
+        - serverbackups.lock-directory
+        - serverbackups.system-staging-directory

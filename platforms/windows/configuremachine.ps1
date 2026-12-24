@@ -7,6 +7,7 @@ param(
     [switch]$DryRun,
     [switch]$Audit,
     [switch]$Apply,
+    [switch]$Export,
     [switch]$List,
     [string[]]$Only = @(),
     [switch]$Json,
@@ -55,14 +56,18 @@ if ($expectedArch -ne $actualArch) {
     throw "Profile requires architecture '$($machineProfile.identity.architecture)'; detected '$actualArch'."
 }
 $expectedHostname = [string]$machineProfile.identity.hostname
-if ($expectedHostname -and $env:COMPUTERNAME -ne $expectedHostname) {
+if (-not $Export -and $expectedHostname -and $env:COMPUTERNAME -ne $expectedHostname) {
     throw "Profile expects hostname '$expectedHostname'; detected '$env:COMPUTERNAME'."
 }
-Write-Output "Detected Windows ($actualArch); profile identity validated."
+if ($Export) {
+    Write-Output "Detected Windows ($actualArch); architecture validated. Hostname check skipped for export."
+} else {
+    Write-Output "Detected Windows ($actualArch); profile identity validated."
+}
 if ($Verify) { throw '-Verify was removed; use -Audit instead.' }
 if ($ApplyConfigurations) { throw '-ApplyConfigurations was removed; use -Apply instead.' }
 if ($Bootstrap) {
-    if ($DryRun -or $Audit -or $Apply -or $List) {
+    if ($DryRun -or $Audit -or $Apply -or $Export -or $List) {
         throw 'Use -Bootstrap by itself.'
     }
 }
@@ -100,8 +105,9 @@ function Refresh-ProcessPath {
 }
 $python = Find-Python
 if (-not $python) {
-    if ($DryRun -or $Audit) {
-        Write-Output 'Python 3.9 or newer is required and was not found; read-only mode will not install it.'
+    # Export never changes the machine either.
+    if ($DryRun -or $Audit -or $Export) {
+        Write-Output 'Python 3.9 or newer is required and was not found; this mode changes nothing, so it will not install it.'
         Write-Output 'Install it with: winget install --id Python.Python.3.13 --exact --source winget'
         exit 3
     }
@@ -131,9 +137,9 @@ if (-not $python) {
 Write-Output 'Bootstrap checks passed.'
 if ($Bootstrap) { exit 0 }
 
-$modeCount = @($DryRun, $Audit, $Apply, $List | Where-Object { $_ }).Count
+$modeCount = @($DryRun, $Audit, $Apply, $Export, $List | Where-Object { $_ }).Count
 if ($modeCount -ne 1) {
-    throw 'Select exactly one of -DryRun, -Audit, -Apply, or -List.'
+    throw 'Select exactly one of -DryRun, -Audit, -Apply, -Export, or -List.'
 }
 $runnerArgs = @(
     '-I', (Join-Path $PSScriptRoot 'platforms\shared\configure.py'),
@@ -142,6 +148,7 @@ $runnerArgs = @(
 if ($DryRun) { $runnerArgs += '--dry-run' }
 elseif ($Audit) { $runnerArgs += '--audit' }
 elseif ($Apply) { $runnerArgs += '--apply' }
+elseif ($Export) { $runnerArgs += '--export' }
 else { $runnerArgs += '--list' }
 # `powershell -File` passes a,b as one string.
 foreach ($item in ($Only -split ',' | Where-Object { $_ })) { $runnerArgs += @('--only', $item) }

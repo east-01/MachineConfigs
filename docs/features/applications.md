@@ -2,7 +2,22 @@
 
 Select individual `package.*` IDs or a group below. Packages have no profile overrides. The catalog owns the provider, package identifier or manual installer URL, verification, and optional launch target.
 
-**Manual** means follow the installer link in the catalog. **APT** checks for an installed package; install it manually if missing. **Store** uses WinGet's Microsoft Store source. **—** means there is no catalog route for that OS. See [app pinning](desktop-and-system.md#app-pins) for launch targets.
+**Manual** means follow the installer link in the catalog. **APT** installs only the explicitly selected missing package with sudo; it does not update package indexes or upgrade installed packages. If the package is unavailable in the configured apt sources, it is reported unresolved. **Store** uses WinGet's Microsoft Store source. **—** means there is no catalog route for that OS. See [app pinning](desktop-and-system.md#app-pins) for launch targets.
+
+On Linux, `package.onepassword-cli` configures 1Password's official signed APT
+repository and installs only `1password-cli`. It requires network access and
+sudo; it does not upgrade other packages.
+
+`package.python3` requires Python 3.8 or newer. `package.restic` requires
+Restic 0.14 or newer. The version constraints are verified during audit/apply;
+Ubuntu 24.04 amd64 publishes Restic 0.16.4. If a selected apt source offers an
+older Restic, MachineConfigs reports it unresolved and does not upgrade it
+automatically.
+
+`windows-base` manages `package.windows-terminal` on every Windows profile.
+Apply installs Terminal if missing and upgrades versions below **1.22.11141.0**
+for [tab color and reset support](../specs/terminal-tab-identity.md#escape-sequences).
+Reopen Terminal after an update. Existing settings and pins stay in place.
 
 ## Chat, music and AI assistants
 
@@ -10,7 +25,7 @@ Select individual `package.*` IDs or a group below. Packages have no profile ove
 |---|---|---|---|
 | `package.chatgpt-classic` | Store | — | — |
 | `package.discord` | WinGet | — | — |
-| `package.opencode` | WinGet (desktop app) | — | — |
+| `package.opencode` | WinGet (desktop app; manual verification) | — | — |
 | `package.spotify` | Store | — | — |
 
 ## Productivity and networking
@@ -18,9 +33,13 @@ Select individual `package.*` IDs or a group below. Packages have no profile ove
 | Configuration ID | Windows | macOS | Linux |
 |---|---|---|---|
 | `package.firefox` | WinGet | Homebrew | Manual |
+| `package.localsend` | WinGet | Homebrew | — |
 | `package.obsidian` | WinGet | Homebrew | Manual |
 | `package.onepassword` | WinGet | Homebrew | Manual |
-| `package.onepassword-cli` | WinGet | Homebrew | Manual |
+| `package.onepassword-cli` | WinGet | Homebrew | APT |
+| `package.gnupg` | — | — | APT |
+| `package.python3` | — | — | APT |
+| `package.restic` | — | — | APT |
 | `package.rustdesk` | Chocolatey | Homebrew | Manual |
 | `package.wireguard` | WinGet | Manual | APT |
 | `package.wireguard-tools` | — | Homebrew | APT |
@@ -47,6 +66,7 @@ See [access and networking](access-and-networking.md) and [file sync](file-sync.
 | `package.uv` | WinGet | Homebrew | Homebrew |
 | `package.visual-studio-build-tools` | WinGet | — | — |
 | `package.vscode` | WinGet | Homebrew | Manual |
+| `package.windows-terminal` | WinGet | — | — |
 | `package.wsl-ubuntu` | WinGet | — | — |
 | `package.xcode` | — | Manual | — |
 
@@ -60,6 +80,7 @@ See [access and networking](access-and-networking.md) and [file sync](file-sync.
 | `package.creality-print` | WinGet | Manual | — |
 | `package.freecad` | WinGet | Homebrew | Manual |
 | `package.miktex` | WinGet | Manual | Manual |
+| `package.paintdotnet` | WinGet (Paint.NET; manual verification) | — | — |
 | `package.unity-hub` | WinGet | Manual | Manual |
 
 ## Gaming
@@ -69,7 +90,7 @@ See [access and networking](access-and-networking.md) and [file sync](file-sync.
 | `package.epic-games-launcher` | WinGet | Manual | Manual |
 | `package.minecraft-launcher` | WinGet | Manual | Manual |
 | `package.prism-launcher` | WinGet | Homebrew | APT |
-| `package.roblox` | WinGet | Manual | — |
+| `package.roblox` | WinGet (manual verification) | Manual | — |
 | `package.steam` | WinGet | Homebrew | APT |
 | `package.ubisoft-connect` | WinGet | — | — |
 | `package.wizard101` | Manual | Manual | — |
@@ -94,7 +115,7 @@ Expanded groups are separate selections; select the base group too if you want b
 |---|---|
 | `ai-assistants` | ChatGPT Classic and OpenCode |
 | `chat-media` | Discord and Spotify |
-| `core` | 1Password, its CLI, and Firefox |
+| `core` | 1Password, its CLI, Firefox, and LocalSend |
 | `core-expanded` | Obsidian |
 | `dev` | Git, VS Code, Node.js 24, Python 3.13, and uv |
 | `dev-expanded` | AWS CLI, Docker Desktop, Helm, CMake, Java 17, and .NET SDK 8 |

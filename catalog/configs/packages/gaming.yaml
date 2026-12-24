@@ -5,6 +5,7 @@ configurations:
       kind: package
       provider: winget
       package: EpicGames.EpicGamesLauncher
+      elevated_install: true
       launch: aumid@{6D809377-6AF0-444B-8957-A3773F02200E}\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe
       verify:
         files: ['%ProgramFiles%\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe']
@@ -12,7 +13,7 @@ configurations:
     macos: {kind: package, provider: manual, url: 'https://launcher.epicgames.com/'}
     linux: {kind: package, provider: manual, url: 'https://launcher.epicgames.com/'}
   package.minecraft-launcher:
-    windows: {kind: package, provider: winget, package: Mojang.MinecraftLauncher}
+    windows: {kind: package, provider: winget, package: Mojang.MinecraftLauncher, elevated_install: true}
     macos: {kind: package, provider: manual, url: 'https://www.minecraft.net/download'}
     linux: {kind: package, provider: manual, url: 'https://www.minecraft.net/download'}
   package.prism-launcher:
@@ -31,15 +32,14 @@ configurations:
       kind: package
       provider: winget
       package: Roblox.Roblox
-      verify:
-        files: ['%LOCALAPPDATA%\Roblox\Versions\version-*\RobloxPlayerBeta.exe']
-        note: Path seen on Ethan-Desktop, Windows 11 build 26200, on 2026-12-16.
+      # WinGet registration can exist before Roblox provisions a player runtime; verify manually.
     macos: {kind: package, provider: manual, url: 'https://www.roblox.com/download'}
   package.steam:
     windows:
       kind: package
       provider: winget
       package: Valve.Steam
+      elevated_install: true
       launch: aumid@Valve.Steam.Client
       verify:
         files: ['%ProgramFiles(x86)%\Steam\steam.exe']
@@ -51,6 +51,7 @@ configurations:
       kind: package
       provider: winget
       package: Ubisoft.Connect
+      elevated_install: true
       launch: aumid@Ubisoft.UPC.MainProcess
       verify:
         files: ['%ProgramFiles(x86)%\Ubisoft\Ubisoft Game Launcher\UbisoftConnect.exe']

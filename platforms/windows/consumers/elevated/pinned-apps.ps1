@@ -9,6 +9,7 @@ $hive.Dispose()
 $pins = @(ConvertFrom-PinList @($Request.Pins))
 $folder = Join-Path $ManagedRoot "pins\$($Request.Sid)"
 Protect-ManagedDirectory $folder
+Assert-AdminOnly @('taskbar.xml', 'start.json' | ForEach-Object { Join-Path $folder $_ })
 $key = [Microsoft.Win32.Registry]::Users.CreateSubKey("$($Request.Sid)\$PolicyKey")
 try {
     foreach ($surface in 'taskbar', 'start_menu') {

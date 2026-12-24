@@ -6,9 +6,54 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
+from contextlib import contextmanager
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from .model import FAILED, Result, status_for_exit_code
+
+
+# False once the operator may have left (stage 3 on Windows): a child that
+# tries to ask then gets end of input instead of waiting.
+_attended = True
+
+
+def set_attended(value: bool) -> None:
+    global _attended
+    _attended = value
+
+
+EXIT_TIMED_OUT = 124
+# A child's child (a just-installed app that started itself, say) can keep the
+# pipes open for good; output gets this long to arrive after the child ends.
+_OUTPUT_GRACE_SECONDS = 5
+_deadline: Optional[float] = None
+
+
+@contextmanager
+def time_limit(seconds: float):
+    """Mutating children started inside are stopped, with their children, when it runs out."""
+    global _deadline
+    previous, _deadline = _deadline, time.monotonic() + seconds
+    try:
+        yield
+    finally:
+        _deadline = previous
+
+
+def stop_tree(child: subprocess.Popen) -> None:
+    """Stop a child this runner started, and what it started."""
+    if os.name == "nt":
+        taskkill = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe")
+        try:
+            subprocess.run([taskkill, "/PID", str(child.pid), "/T", "/F"], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30, check=False)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    try:
+        child.kill()
+    except OSError:
+        pass  # it has ended already
 
 
 def resolve(argv: Sequence[str]) -> List[str]:
@@ -27,26 +72,31 @@ def capture(argv: Sequence[str], env: Optional[Dict[str, str]] = None,
             timeout: Optional[float] = 120) -> Tuple[int, str, str]:
     """Run a read-only command and capture its output. Never uses a shell."""
     try:
-        completed = subprocess.run(
+        child = subprocess.Popen(
             resolve(argv),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             env=_merged(env),
-            timeout=timeout,
-            check=False,
         )
     except FileNotFoundError:
         return 127, "", f"{argv[0]} is not available"
-    except subprocess.TimeoutExpired:
-        return 124, "", f"{argv[0]} timed out"
     except OSError as error:
         return 126, "", str(error)
-    return (
-        completed.returncode,
-        completed.stdout.decode("utf-8", "replace"),
-        completed.stderr.decode("utf-8", "replace"),
-    )
+    try:
+        stdout, stderr = child.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        # subprocess.run would now wait without limit for whoever holds the pipes.
+        stop_tree(child)
+        try:
+            child.communicate(timeout=_OUTPUT_GRACE_SECONDS)
+        except (subprocess.TimeoutExpired, ValueError, OSError):
+            pass
+        return EXIT_TIMED_OUT, "", f"{argv[0]} timed out"
+    except BaseException:
+        stop_tree(child)
+        raise
+    return child.returncode, stdout.decode("utf-8", "replace"), stderr.decode("utf-8", "replace")
 
 
 def interactive(argv: Sequence[str], env: Optional[Dict[str, str]] = None) -> int:
@@ -69,6 +119,7 @@ def interactive_tee_stderr(argv: Sequence[str],
     """
     try:
         child = subprocess.Popen(list(argv), env=_merged(env), stdout=subprocess.PIPE,
+                                 stdin=None if _attended else subprocess.DEVNULL,
                                  stderr=subprocess.PIPE)
     except FileNotFoundError:
         return 127, f"{argv[0]} is not available"
@@ -101,19 +152,41 @@ def interactive_tee_stderr(argv: Sequence[str],
     # writing to the other. Capturing them sequentially can deadlock.
     stdout_thread = threading.Thread(target=forward_stdout, daemon=True)
     stdout_thread.start()
-    tail = b""
-    assert child.stderr is not None
-    descriptor = child.stderr.fileno()
+    tail = bytearray()
+
+    def forward_stderr() -> None:
+        assert child.stderr is not None
+        try:
+            while True:
+                chunk = os.read(child.stderr.fileno(), 1024)
+                if not chunk:
+                    break
+                forward(chunk)
+                tail.extend(chunk)
+                del tail[:-_STDERR_TAIL_BYTES]
+        finally:
+            child.stderr.close()
+
+    stderr_thread = threading.Thread(target=forward_stderr, daemon=True)
+    stderr_thread.start()
+    # Wait for the child, not for its pipes to close.
+    deadline = _deadline
+    stopped = False
     while True:
-        chunk = os.read(descriptor, 1024)
-        if not chunk:
+        try:
+            code = child.wait(timeout=0.5)
             break
-        forward(chunk)
-        tail = (tail + chunk)[-_STDERR_TAIL_BYTES:]
-    child.stderr.close()
-    code = child.wait()
-    stdout_thread.join()
-    return code, tail.decode("utf-8", "replace")
+        except subprocess.TimeoutExpired:
+            if deadline is not None and not stopped and time.monotonic() >= deadline:
+                stopped = True
+                stop_tree(child)
+    until = time.monotonic() + _OUTPUT_GRACE_SECONDS
+    for thread in (stdout_thread, stderr_thread):
+        thread.join(max(0.0, until - time.monotonic()))
+    text = bytes(tail).decode("utf-8", "replace")
+    if stopped:
+        return EXIT_TIMED_OUT, text.rstrip() + "\nstopped: it reached its time limit"
+    return code, text
 
 
 def interactive_capture_stdout(argv: Sequence[str],

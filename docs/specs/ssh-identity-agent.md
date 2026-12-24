@@ -19,8 +19,8 @@ does not affect authentication.
 The `source_path` is profile-specific. For `winvm`, use
 `sshkeys/winvm`; after first-time generation, register the public key on the
 required devices, then place the pair in that directory and switch the profile
-to `mode: existing` for redeploys. MachineConfigs does not copy generated
-private keys into the external secrets root automatically.
+to `mode: existing` for redeploys. MachineConfigs copies a key into the external
+secrets root only on `-Export` ([Export](export.md)).
 
 `ssh.agent` enables/starts the Windows `ssh-agent` service using a focused UAC
 operation where needed, then invokes `ssh-add` interactively. A passphrase is

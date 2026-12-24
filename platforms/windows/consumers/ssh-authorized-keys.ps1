@@ -81,5 +81,5 @@ if (-not (Get-AdminFileState) -and $recorded.source_sha256 -eq $hash) {
     Stop-Consumer 0 "Verified $ConfigId at $adminFile; the 1Password keys are unchanged."
 }
 Stop-WithResult (Invoke-Elevated 'authorized-keys' @{
-        Destination = $adminFile; Marker = $marker; Keys = $keys; SourceHash = $hash
+        Keys = $keys
     } 'Updating the OpenSSH key file for administrators.')

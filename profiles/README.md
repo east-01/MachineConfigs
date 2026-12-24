@@ -38,15 +38,37 @@ This folder holds the active machine profiles (2026-12-16):
   reviewed.
   OneDrive is removed there too, like on every Windows profile (operator
   confirmed 2026-12-16, although a OneDrive account is set up on that PC).
+  When it is reset: `network.private-connection` expects `TalosVPN 2`, which a
+  fresh install will probably call `TalosVPN`. Change `profile_name` then, not
+  before: it matches this installation today.
+- `laptop` (Ethan-Laptop) and `mini` (Ethan-Mini): the same workstation
+  baseline and desktop experience, without desktop-specific hardware packages.
+  Each has distinct SSH, WireGuard and Unison export paths. Export the laptop's
+  keys before rebuilding it; use `-BeforeExport` when building that export
+  bundle, then build the restore bundle after export. See the [Windows runbook](../docs/runbook-windows.md).
+- All Windows workstation profiles select the `ssh` group: OpenSSH Server is
+  enabled, trusted public keys are installed, and the shared client config is
+  managed. This does not add custom hardening directives to `sshd_config`.
+- `golth` and `talos` are partial Linux x64 profiles for each machine's
+  currently managed ServerBackups state. New timers are included in each
+  canonical profile but gated on a successful manual backup and subsequent
+  repository check; reapply the same profile after those succeed. See
+  [ServerBackups](../docs/features/serverbackups.md).
 
 Earlier profiles (`mack`, `mini`, the old `desktop` test profile,
 `desktop-unison`, the original `winvm`, `winvm-lean` and `winvm-smb`) are kept
 for reference in `.archive/`; the builder and validator ignore that folder. Test
 copies live in `distpy/tests/fixtures/profiles/` (the old `desktop` test profile
 as `desktop-tabs`).
+The literal `TODO` files are retired placeholders, not profile documents.
 See [Remote shutdown](../docs/specs/remote-shutdown.md) and
 [Terminal tab identity](../docs/specs/terminal-tab-identity.md).
 Enrollment binding remains intentionally unset pending an operator decision.
+
+A profile that selects `export.store` exports before a reset, and sets its own
+path for each unique export (`source_path`, or `export_path` for the tunnel):
+see [Export](../docs/specs/export.md). Its hostname needs a `machine-secrets`
+root in `distpy/source-roots.json`.
 
 `configuration_settings` permits only allowlisted per-kind overrides.
 For `desktop.pinned-apps`, set ordered `taskbar` (Dock on macOS) and/or

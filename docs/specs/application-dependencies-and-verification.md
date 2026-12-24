@@ -53,7 +53,7 @@ configurations:
       tunnel: wireguard.talos-tunnel   # name comes from the tunnel entry
       requires: [package.wireguard-tools, wireguard.talos-tunnel, wireguard.endpoint-switch]
       target:
-        host: 10.13.0.10
+        host: 10.13.0.12
         tcp_port: 445
       handshake_max_age_seconds: 180
 ```
@@ -72,12 +72,12 @@ The existing USB archive installer only verifies and extracts a bundle. It must 
 
 ## WireGuard and SMB requirements
 
-The `smb.storage` consumer targets Mack's actual share endpoint `10.13.0.10:445`; do not copy the unrelated `10.8.0.10:445` default from the legacy Windows diagnostic. Before reading SMB credentials or changing Keychain, LaunchAgent, or mount state, readiness must establish:
+The `smb.storage` consumer targets Mack's actual share endpoint `10.13.0.12:445`; do not copy the unrelated `10.8.0.10:445` default from the legacy Windows diagnostic. Before reading SMB credentials or changing Keychain, LaunchAgent, or mount state, readiness must establish:
 
 - The intended CLI-managed WireGuard tunnel is active and inspectable through `wg`.
 - A peer has a handshake no older than the configured maximum (initial value: 180 seconds).
-- The route to `10.13.0.10` uses the WireGuard interface.
-- TCP 445 at `10.13.0.10` is reachable over that route.
+- The route to `10.13.0.12` uses the WireGuard interface.
+- TCP 445 at `10.13.0.12` is reachable over that route.
 
 The TCP probe does not authenticate to SMB or mount the share. Failure of any check blocks the SMB consumer and is reported unresolved.
 

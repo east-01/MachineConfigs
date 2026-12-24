@@ -51,6 +51,13 @@ if ($IdentityMode -eq 'generate') {
 
 $sourcePrivate = Join-Path $Source $Identity
 $sourcePublic = "$sourcePrivate.pub"
+if (-not (Test-Path -LiteralPath $sourcePrivate) -and -not (Test-Path -LiteralPath $sourcePublic)) {
+    # A bundle built with -BeforeExport, to save the pair from this machine.
+    if ($privateExists -and $publicExists) {
+        Stop-Consumer 0 "Present: $ConfigId keypair; this bundle holds no saved copy (run -Export before a reset)."
+    }
+    Stop-Consumer 4 "Unresolved: this bundle holds no saved copy of the keypair; export it, or put it in machine-secrets, and build again."
+}
 foreach ($path in @($sourcePrivate, $sourcePublic)) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Test-ReparsePoint $path)) {
         Stop-Consumer 4 'Unresolved: staged SSH keypair is missing or linked; check the external machine-secrets source.'

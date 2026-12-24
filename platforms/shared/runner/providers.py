@@ -1,6 +1,7 @@
 """Package providers and catalog verification checks.
 
-Providers install missing packages and never upgrade. They remove a package
+Providers install missing packages. WinGet upgrades only below a declared minimum.
+They remove a package
 only when `windows.clear-apps` asks them to (docs/specs/clear-apps.md); nothing
 else here touches software the plan does not name.
 """
@@ -56,6 +57,8 @@ def verification_argv(record: object) -> Tuple[Optional[List[str]], str]:
                 or not WINGET_ID.fullmatch(argv[3])):
             return None, "unsupported winget verification command"
         return argv, ""
+    if argv == ["pdbedit", "--help"]:
+        return argv, ""
     # The Windows Python launcher: `py -3.13 --version`.
     if argv[0] == "py" and len(argv) == 3 and re.fullmatch(r"-3\.\d{1,2}", argv[1]) and argv[2] == "--version":
         return argv, ""
@@ -83,6 +86,7 @@ _FILE_PATTERNS = {
     "windows": re.compile(r"(?:%(ProgramFiles|ProgramFiles\(x86\)|LOCALAPPDATA)%|[A-Za-z]:)"
                           r"(?:\\[^\\/:%\"<>|?\x00-\x1f]+)+"),
     "macos": re.compile(r"()(?:/[^/\x00-\x1f]+)+"),
+    "linux": re.compile(r"()(?:/[^/\x00-\x1f]+)+"),
 }
 
 
@@ -240,10 +244,13 @@ class WingetProvider(Provider):
     def _source(provider: str) -> str:
         return "msstore" if provider == "winget-msstore" else "winget"
 
-    def installed_version(self, provider: str, package: str) -> Optional[str]:
-        code, stdout, _ = self._capture([
+    def _list(self, provider: str, package: str) -> Tuple[int, str, str]:
+        return self._capture([
             self._which("winget"), "list", "--id", package, "--exact", "--source", self._source(provider),
             "--accept-source-agreements", "--disable-interactivity"])
+
+    def installed_version(self, provider: str, package: str) -> Optional[str]:
+        code, stdout, _ = self._list(provider, package)
         if code != 0:
             return None
         for line in stdout.splitlines():
@@ -253,19 +260,49 @@ class WingetProvider(Provider):
                 return f"{package} {tokens[tokens.index(package) + 1]}"
         return f"{package} (version not reported)"
 
+    def check_minimum(self, package: str, minimum: str) -> Tuple[Result, Optional[str]]:
+        """Return the observation and the only safe remediation for this exact ID."""
+        code, stdout, _ = self._list("winget", package)
+        if code & 0xFFFFFFFF == 0x8A150014:
+            return Result(MISSING, f"not installed (winget: {package})"), "install"
+        if code:
+            return Result(FAILED, f"winget list failed for {package} (0x{code & 0xFFFFFFFF:08X})"), None
+        # Only trust the installed column, never a comparison bound or available update.
+        versions = []
+        for line in stdout.splitlines():
+            tokens = line.split()
+            if package in tokens[:-1]:
+                versions.append(tokens[tokens.index(package) + 1])
+        if len(versions) != 1 or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", versions[0]):
+            return Result(FAILED, f"cannot determine exact installed version of {package}; need {minimum}"), None
+        version = versions[0]
+        if tuple(map(int, version.split("."))) < tuple(map(int, minimum.split("."))):
+            return Result(MISSING, f"{package} {version} is older than required {minimum}"), "upgrade"
+        return Result(CONVERGED, f"{package} {version}"), None
+
     def install(self, provider: str, package: str) -> Result:
-        print(f"    $ winget install {package}", file=sys.stderr, flush=True)
+        return self._change(provider, package, "install")
+
+    def apply_minimum(self, package: str, minimum: str) -> Result:
+        observation, action = self.check_minimum(package, minimum)
+        return self._change("winget", package, action) if action else observation
+
+    def _change(self, provider: str, package: str, action: str) -> Result:
+        print(f"    $ winget {action} {package}", file=sys.stderr, flush=True)
         code = self._interactive([
-            self._which("winget"), "install", "--id", package, "--exact", "--source", self._source(provider),
+            self._which("winget"), action, "--id", package, "--exact", "--source", self._source(provider),
             # Without --no-upgrade, winget upgrades a package that is already there.
-            "--no-upgrade", "--silent", "--accept-package-agreements", "--accept-source-agreements",
+            *(["--no-upgrade"] if action == "install" else []),
+            "--silent", "--accept-package-agreements", "--accept-source-agreements",
             "--disable-interactivity"]) & 0xFFFFFFFF
+        if action == "upgrade" and code in (0, 0x8A150109):
+            return Result(CONVERGED, "upgraded" if not code else "upgraded; restart Windows to finish")
         if code == 0:
             return Result(CONVERGED, "installed")
         if code in self.INSTALLED_CODES:
             return Result(CONVERGED, self.INSTALLED_CODES[code])
         reason = self.REASONS.get(code, "see winget's output above")
-        return Result(FAILED, f"winget install failed ({package}): {reason} (0x{code:08X})")
+        return Result(FAILED, f"winget {action} failed ({package}): {reason} (0x{code:08X})")
 
     # https://learn.microsoft.com/windows/package-manager/winget/returnCodes
     UNINSTALLED_CODES = {
@@ -356,13 +393,15 @@ class ChocolateyProvider(Provider):
 
 
 class AptProvider(Provider):
-    """Read-only apt probe; installation is not implemented yet."""
+    """Apt package probe with an adapter-supplied, per-package installer."""
     names = ("apt",)
 
     def __init__(self, capture: Capture = process.capture,
-                 which: Callable[[str], Optional[str]] = shutil.which) -> None:
+                 which: Callable[[str], Optional[str]] = shutil.which,
+                 installer: Optional[Callable[[str], Result]] = None) -> None:
         self._capture = capture
         self._dpkg = which("dpkg-query")
+        self._installer = installer
 
     def available(self) -> bool:
         return bool(self._dpkg)
@@ -376,7 +415,9 @@ class AptProvider(Provider):
         return f"{package} {stdout.split(chr(9), 1)[-1].strip()}"
 
     def install(self, provider: str, package: str) -> Result:
-        return Result(MISSING, "apt installation is not implemented; install it manually")
+        if self._installer is None:
+            return Result(MISSING, "apt installation is not implemented; install it manually")
+        return self._installer(package)
 
 
 def probe_application(node: dict, providers: Sequence[Provider], platform: str,
@@ -393,7 +434,15 @@ def probe_application(node: dict, providers: Sequence[Provider], platform: str,
         return Result(UNSUPPORTED, f"provider '{provider_name}' is not implemented for {platform}")
     if not provider.available():
         return Result(FAILED, f"{provider_name} tooling is unavailable")
-    version = provider.installed_version(provider_name, package)
+    if provider_name == "winget" and "minimum_version" in node:
+        observation, _ = provider.check_minimum(package, node["minimum_version"])
+        if observation.status != CONVERGED:
+            return observation
+        if node.get("verify") == {"command": f"winget list --id {package} --exact --source winget"}:
+            return observation  # The version check already ran this command.
+        version = observation.detail
+    else:
+        version = provider.installed_version(provider_name, package)
     if version is None:
         return Result(MISSING, f"not installed ({provider_name}: {package})")
     if files and not found:
@@ -418,6 +467,8 @@ def apply_application(node: dict, providers: Sequence[Provider]) -> Optional[Res
     provider = _provider_for(providers, provider_name)
     if provider is None or not provider.available():
         return None
+    if provider_name == "winget" and "minimum_version" in node:
+        return provider.apply_minimum(package, node["minimum_version"])
     return provider.install(provider_name, package)
 
 

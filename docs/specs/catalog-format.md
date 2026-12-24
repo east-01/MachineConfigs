@@ -53,6 +53,19 @@ Research records and caveats remain in [Windows mappings](windows-package-mappin
 and [Ubuntu mappings](ubuntu-apt-mappings.md). Migration changes representation,
 not evidence that a package exists.
 
+## Export and elevated installs
+
+An unelevated Windows `winget` mapping may set `minimum_version` to a quoted
+four-part numeric version. Verification compares components numerically.
+Apply checks again before requesting an exact-ID upgrade and verifies the
+result. Ambiguous versions and failed queries stay unresolved. Existing
+installs upgraded this way do not enter the fresh-install removal record.
+
+An OS block may carry `export:` ([Export](export.md)), and a winget package
+`elevated_install: true`; any installable Windows package may set
+`install_timeout_minutes` ([Unattended apply](unattended-apply.md)). There is no
+stage field: stages are derived from `requires` and consumer traits.
+
 ## Inline verification and launch
 
 Optional `verify:` accepts `command`, `files`, `evidence`, `note`, never

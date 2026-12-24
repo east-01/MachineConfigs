@@ -34,7 +34,7 @@ Set-PowerMinutes $pending
 $denied = [ordered]@{}
 foreach ($name in $pending.Keys) { if ((Get-PowerMinutes $name) -ne $pending[$name]) { $denied[$name] = $pending[$name] } }
 if ($denied.Count) {
-    $result = Invoke-Elevated 'power-settings' @{ Settings = $denied } 'Changing power settings.'
+    $result = Invoke-Elevated 'power-settings' @{} 'Changing power settings.'
     if ($result.Code -ne 0) { Stop-WithResult $result }
 }
 Stop-Consumer 0 "Applied power settings: $($Settings -replace ',', ', ') minutes while plugged in."

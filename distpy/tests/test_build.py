@@ -172,7 +172,7 @@ class SelectionTests(unittest.TestCase):
         plan = mack_plan()
         ids = [node["id"] for node in plan["nodes"]]
         self.assertEqual(plan["platform"], "macos")
-        self.assertEqual(plan["schema_version"], 2)
+        self.assertEqual(plan["schema_version"], 3)
         self.assertTrue(all("type" not in node and "check" not in node for node in plan["nodes"]))
         self.assertIn("package.wireguard-tools", ids)
         self.assertNotIn("package.wireguard", ids)
@@ -400,6 +400,42 @@ class SelectionTests(unittest.TestCase):
             if (definition.get("windows") or {}).get("kind") == "powershell-profile-snippet":
                 source = ROOT / "config" / definition["windows"]["source"]["path"]
                 self.assertTrue(source.is_file(), config_id)
+
+    def test_localsend_is_in_core_for_windows_and_macos(self):
+        configurations, groups = load_configuration_catalogs()
+        self.assertIn("package.localsend", groups["core"])
+        self.assertEqual(configurations["package.localsend"]["windows"]["package"], "LocalSend.LocalSend")
+        self.assertEqual(configurations["package.localsend"]["windows"]["provider"], "winget")
+        self.assertEqual(configurations["package.localsend"]["macos"]["package"], "localsend")
+        self.assertEqual(configurations["package.localsend"]["macos"]["provider"], "homebrew-cask")
+
+    def test_audacity_is_manual_verification_on_windows(self):
+        configurations, _ = load_configuration_catalogs()
+        self.assertNotIn("verify", configurations["package.audacity"]["windows"])
+
+    def test_opencode_and_roblox_are_manual_verification_on_windows(self):
+        configurations, _ = load_configuration_catalogs()
+        for config_id in ("package.opencode", "package.roblox"):
+            with self.subTest(config_id=config_id):
+                self.assertNotIn("verify", configurations[config_id]["windows"])
+
+    def test_windows_workstations_select_paintdotnet(self):
+        for name in ("laptop", "mini", "desktop", "winvm"):
+            with self.subTest(profile=name):
+                profile = json.loads((ROOT / "profiles" / f"{name}.json").read_text(encoding="utf-8"))
+                selected, _ = resolve_machine_selections(profile)
+                self.assertIn("package.paintdotnet", selected)
+
+    def test_workstation_profiles_select_shared_ssh_setup(self):
+        for name in ("laptop", "mini", "desktop", "winvm"):
+            profile = json.loads((ROOT / "profiles" / f"{name}.json").read_text(encoding="utf-8"))
+            with self.subTest(profile=name):
+                self.assertIn("ssh", profile["configuration_groups"])
+                selected, _ = resolve_machine_selections(profile)
+                self.assertTrue({"ssh.remote-login", "ssh.authorized_keys", "ssh.config"} <= set(selected))
+        mack = json.loads((ROOT / "profiles" / "mack.json").read_text(encoding="utf-8"))
+        selected, _ = resolve_machine_selections(mack)
+        self.assertTrue({"ssh.remote-login", "ssh.authorized_keys", "ssh.config"} <= set(selected))
 
     def test_onepassword_secret_definition_is_never_copied_into_bundle(self):
         configurations, _ = load_configuration_catalogs()

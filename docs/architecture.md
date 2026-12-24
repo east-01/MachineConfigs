@@ -20,7 +20,7 @@ PyYAML is a build-time dependency only; shell never parses YAML.
   by `(OS, kind)`; packages then dispatch by provider.
 - Missing selected OS definitions fail builds. Existing definitions without
   consumers remain visible as UNSUPPORTED.
-- Profile schema 2, execution-plan schema 2 and report schema 4 deliberately
+- Profile schema 2, and the execution-plan (now 3) and report (now 5) schemas, deliberately
   break the old application fields, prefixed IDs and node `type`.
 
 See [Package-kind migration](specs/package-kind-migration.md),

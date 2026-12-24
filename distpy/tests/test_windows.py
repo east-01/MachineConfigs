@@ -25,7 +25,8 @@ from runner import engine, process  # noqa: E402
 from runner.model import CONVERGED, FAILED, MISSING, SKIPPED, Result  # noqa: E402
 from runner.onepassword import WINDOWS_SESSION_LINE  # noqa: E402
 from runner.providers import (  # noqa: E402
-    ChocolateyProvider, WingetProvider, program_files, run_verification, verification_argv,
+    ChocolateyProvider, WingetProvider, apply_application, probe_application, program_files,
+    run_verification, verification_argv,
 )
 
 windows_only = unittest.skipUnless(os.name == "nt" and shutil.which("powershell.exe"), "Windows PowerShell only")
@@ -52,6 +53,21 @@ def profile_plan(name, **changes):
 
 
 class PlanTests(unittest.TestCase):
+    def test_terminal_baseline(self):
+        for name in ("laptop", "desktop", "mini", "winvm"):
+            with self.subTest(name=name):
+                terminal, = (n for n in profile_plan(name)["nodes"] if n["id"] == "package.windows-terminal")
+                self.assertIn("windows-base", terminal["selected_via"])
+                self.assertEqual(terminal["minimum_version"], "1.22.11141.0")
+                self.assertEqual(terminal["elevation"], "none")
+
+    def test_windows_minimum_requires_unelevated_winget_and_four_numbers(self):
+        spec = dict(kind="package", provider="winget", package="Example", minimum_version="1.2.3.4")
+        for changes in (dict(minimum_version="1.2"), dict(minimum_version="1.2.3.x"),
+                        dict(provider="winget-msstore"), dict(elevated_install=True)):
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "minimum_version"):
+                build.validate_configuration_spec("windows", "package.example", {**spec, **changes})
+
     def test_mini_installs_its_tested_features_and_only_what_they_need(self):
         nodes = profile_plan("mini")["nodes"]
         self.assertEqual({n["id"] for n in nodes}, {
@@ -195,6 +211,34 @@ class ProviderTests(unittest.TestCase):
         provider = self.winget(lambda *a, **k: (0x8A150014, LIST_OUTPUT, ""))
         self.assertIsNone(provider.installed_version("winget", "Git.Git"))
 
+    def test_terminal_minimum(self):
+        node = next(n for n in profile_plan("laptop")["nodes"] if n["id"] == "package.windows-terminal")
+        package = node["package"]
+        for code, version, status, action in (
+            (0x8A150014, "", MISSING, "install"),
+            (0, "1.9.9999.0", MISSING, "upgrade"),
+            (0, "1.22.11140.9", MISSING, "upgrade"),
+            (0, "1.22.11141.0", CONVERGED, None),
+            (0, "1.25.3521.0", CONVERGED, None),
+            (0, "Unknown", FAILED, None),
+            (0, "> 1.18.10301.0", FAILED, None),
+            (1, "", FAILED, None),
+        ):
+            with self.subTest(version=version, code=code), redirect_stderr(io.StringIO()):
+                output = f"Windows Terminal {package} {version} 1.25.3521.0"
+                provider = self.winget(lambda *a, **kw: (code, output, ""))
+                self.assertEqual(probe_application(node, [provider], "windows").status, status)
+                self.assertEqual(self.calls, [])
+                result = apply_application(node, [provider])
+                if action:
+                    argv, = self.calls
+                    self.assertEqual(argv[:7], ["winget", action, "--id", package, "--exact", "--source", "winget"])
+                    self.assertEqual("--no-upgrade" in argv, action == "install")
+                    self.assertEqual(result.detail, "installed" if action == "install" else "upgraded")
+                else:
+                    self.assertEqual(result.status, status)
+                    self.assertEqual(self.calls, [])
+
     def test_winget_installs_without_upgrading(self):
         provider = self.winget()
         with redirect_stderr(io.StringIO()):
@@ -234,7 +278,7 @@ class ProviderTests(unittest.TestCase):
             self.assertEqual(provider.uninstall("chocolatey", "anycubic-slicer-next").status, CONVERGED)
         self.assertEqual(seen, ["anycubic-slicer-next"])
         script = (ROOT / "platforms/windows/consumers/elevated/choco-uninstall.ps1").read_text(encoding="utf-8")
-        command = next(line for line in script.splitlines() if line.startswith("& choco uninstall"))
+        command = next(line for line in script.splitlines() if "Invoke-TimedProgram $choco" in line and "uninstall" in line)
         self.assertNotIn("--remove-dependencies", command)
         self.assertNotIn(" -x", command)
 
@@ -388,7 +432,7 @@ class AdapterTests(unittest.TestCase):
                     self.assertIn(f"${name[1:]}", parameters, node["id"])
                 # Only an apply that may prompt gets a terminal.
                 self.assertEqual("-NonInteractive" not in argv,
-                                 mode == "apply" and node["interactive"], node["id"])
+                                 mode == "apply" and node["asks"], node["id"])
 
     def test_only_direct_session_edges_receive_the_session(self):
         self.adapter._op_env = {"OP_SESSION_x": "t"}
@@ -560,45 +604,32 @@ class ClearAppsTests(unittest.TestCase):
 
     def test_dropped_packages_are_removed_only_from_the_record(self):
         provider = self.use("Old.App", "Never.Recorded", "Git.Git", "Microsoft.AppInstaller")
-        self.record.adopt([{"provider": "winget", "package": "Old.App"},
-                           {"provider": "winget", "package": "Git.Git"},
-                           {"provider": "winget", "package": "Microsoft.AppInstaller"},
-                           {"provider": "winget", "package": "Already.Gone"}])
+        for package in ("Old.App", "Git.Git", "Microsoft.AppInstaller", "Already.Gone"):
+            self.record.add("winget", package, "")
         result = self.adapter.apply(self.node(dropped=True))
         self.assertEqual(result.status, CONVERGED, result.detail)
         # Kept by the profile, protected, or never recorded: untouched.
         self.assertEqual(provider.removed, ["Old.App"])
         self.assertEqual({item["package"] for item in self.record.packages()}, {"Git.Git", "Microsoft.AppInstaller"})
 
-    def test_adopt_records_confirmed_packages_once(self):
-        self.use("Git.Git")
+    def test_nothing_asks_to_adopt_what_was_already_installed(self):
+        provider = self.use("Git.Git")
         node = self.node(dropped=True)
-        self.assertIn("not been adopted", self.adapter.probe(node).detail)
-        with patch.object(self.adapter, "_confirm", return_value=True) as confirm, redirect_stderr(io.StringIO()):
+        self.assertEqual(self.adapter.probe(node).status, CONVERGED)
+        with patch("sys.stdin") as stdin:
             self.assertEqual(self.adapter.apply(node).status, CONVERGED)
-        confirm.assert_called_once()
-        self.assertTrue(self.record.adopted())
-        self.assertEqual([item["how"] for item in self.record.packages()], ["adopted"])
-        # Dropping Git from the profile now removes it.
-        provider = self.use("Git.Git")
-        with patch.object(self.adapter, "_confirm") as confirm:
-            self.assertEqual(self.adapter.apply(self.node(dropped=True, keep=())).status, CONVERGED)
-        confirm.assert_not_called()
-        self.assertEqual(provider.removed, ["Git.Git"])
-
-    def test_declining_adopt_records_nothing(self):
-        provider = self.use("Git.Git")
-        with patch.object(self.adapter, "_confirm", return_value=False), redirect_stderr(io.StringIO()):
-            self.assertEqual(self.adapter.apply(self.node(dropped=True, keep=())).status, CONVERGED)
-        self.assertTrue(self.record.adopted())
+        stdin.readline.assert_not_called()
+        # Not recorded, so dropping it never removes it.
+        self.assertEqual(self.adapter.apply(self.node(dropped=True, keep=())).status, CONVERGED)
         self.assertEqual((self.record.packages(), provider.removed), ([], []))
 
-    def test_adopt_without_a_terminal_changes_nothing(self):
-        self.use("Git.Git")
-        with patch.object(self.adapter, "_confirm", return_value=None), redirect_stderr(io.StringIO()):
-            result = self.adapter.apply(self.node(dropped=True))
-        self.assertEqual(result.status, MISSING)
-        self.assertFalse(self.record.adopted())
+    def test_an_older_record_with_the_adopted_flag_still_works(self):
+        self.record.path.write_text(json.dumps({"schema_version": 1, "adopted": False, "packages": [
+            {"provider": "winget", "package": "Old.App"}]}), encoding="utf-8")
+        provider = self.use("Old.App")
+        self.assertEqual(self.adapter.apply(self.node(dropped=True, keep=())).status, CONVERGED)
+        self.assertEqual(provider.removed, ["Old.App"])
+        self.assertNotIn("adopted", json.loads(self.record.path.read_text(encoding="utf-8")))
 
     def test_other_apps_wait_for_onedrive(self):
         provider = self.use("Microsoft.Outlook")
@@ -615,7 +646,16 @@ class ClearAppsTests(unittest.TestCase):
                     self.adapter.apply(package)
                 self.assertEqual(len(self.record.packages()), int(detail == "installed"))
         self.assertEqual(self.record.packages()[0]["config_id"], "package.git")
-        self.assertFalse(self.record.adopted())
+
+    def test_chocolatey_installs_join_the_record(self):
+        # They used to report "applied", so they never did.
+        node = {"id": "package.rustdesk", "kind": "package", "provider": "chocolatey", "package": "rustdesk"}
+        provider = self.module.ChocolateyProvider(self.adapter._choco_install, which=lambda name: name)
+        self.adapter.providers = [provider]
+        with (patch.object(self.adapter, "refresh_path"), redirect_stderr(io.StringIO()),
+              patch.object(process, "consumer_apply", return_value=Result(CONVERGED, "applied"))):
+            self.assertEqual(self.adapter.apply(node).detail, "installed")
+        self.assertEqual([item["package"] for item in self.record.packages()], ["rustdesk"])
 
 
 class DeliveryTests(unittest.TestCase):

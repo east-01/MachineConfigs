@@ -42,7 +42,7 @@ Edge stays off the protected list, by operator decision, but isn't removed unles
 `%LOCALAPPDATA%\MachineConfigs\installed-packages.json` (per user):
 
 ```json
-{"schema_version": 1, "adopted": true,
+{"schema_version": 1,
  "packages": [{"provider": "winget", "package": "Git.Git", "config_id": "package.git",
                "how": "installed", "recorded_at": "2026-12-16T10:00:00+00:00"}]}
 ```
@@ -52,23 +52,21 @@ Edge stays off the protected list, by operator decision, but isn't removed unles
 - An unreadable record stops `clear-apps` with FAILED; nothing is removed.
 - Only packages in the record are ever removed as dropped. Software that was already present, or that someone else installed, is never removed this way.
 
-### Adopt (once per machine)
+### No adoption
 
-Packages installed before the record existed aren't in it. With `remove_dropped_packages` on and `adopted` false, the first `-Apply` lists the packages the profile selects that are installed, explains that MachineConfigs can't tell who installed them, and asks `[y/N]`:
-
-- **y** records them (`how: adopted`), and closes the step.
-- **N** records none, and closes the step: only later installs are recorded.
-- With no terminal, nothing changes and the item stays MISSING until apply runs at a terminal.
-
-Adopt only offers packages the profile still selects. A package installed before the record existed and dropped before adopt ran never enters the record, so list it in `remove` instead. `winvm` (then named `winvm-full`) does this for the apps dropped on 2026-12-16 after its first apply.
+Decided 2026-12-16: nothing asks to adopt packages that were already
+installed, and only packages the runner installs join the record. To remove
+other software, list it in `remove`. `winvm` does this for apps dropped before
+the record existed. A record written earlier may hold an `adopted` flag and
+`how: adopted` entries; the flag is ignored and the entries stay valid. See
+[Unattended apply](unattended-apply.md#no-install-record-question).
 
 ## Verify and apply
 
-- **Verify** (read-only) runs the OneDrive check, then lists each listed app that is installed and each recorded package that the profile dropped and is still installed. It reports MISSING while any remain, or while adopt is pending.
+- **Verify** (read-only) runs the OneDrive check, then lists each listed app that is installed and each recorded package that the profile dropped and is still installed. It reports MISSING while any remain.
 - **Apply**, in order:
   1. OneDrive, as in `windows-target.md`: uninstall, block sync, then restore user folders to `%USERPROFILE%` (asking about conflicts) and archive the rest in `OneDriveOld`. Files move only after sync stops, so the moves don't delete cloud copies. If OneDrive isn't resolved, the other apps wait.
-  2. Adopt, when pending.
-  3. Remove each pending app. winget: `winget uninstall --id <id> --exact --silent`, without `--source`, so it matches what `winget list` shows. Chocolatey: `choco uninstall <name>` in its own elevated step, never with `--remove-dependencies`. "Not installed" counts as done.
+  2. Remove each pending app. winget: `winget uninstall --id <id> --exact --silent`, without `--source`, so it matches what `winget list` shows. Chocolatey: `choco uninstall <name>` in its own elevated step, never with `--remove-dependencies`. "Not installed" counts as done.
 - Store apps are removed for the current user only. Their staged copies for new accounts stay, by operator decision. An app that comes back, for example after a Windows update, is reported and removed again.
 - Packages on the protected list are never removed as dropped either.
 
@@ -80,4 +78,4 @@ Adopt only offers packages the profile still selects. A package installed before
 
 ## Tests
 
-`distpy/tests/test_windows.py`: `ClearAppsTests` cover build refusals, listed and dropped removals, the record, adopt (yes, no, no terminal), OneDrive gating and recording only fresh installs. `ProviderTests` cover the winget and Chocolatey uninstall commands.
+`distpy/tests/test_windows.py`: `ClearAppsTests` cover build refusals, listed and dropped removals, the record, no adoption, OneDrive gating and recording only fresh installs. `ProviderTests` cover the winget and Chocolatey uninstall commands.

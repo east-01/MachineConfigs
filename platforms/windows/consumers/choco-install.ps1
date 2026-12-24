@@ -1,4 +1,4 @@
 #requires -Version 5.1
 param([Parameter(Mandatory = $true)][ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._-]*$')][string]$Package)
 . (Join-Path $PSScriptRoot 'lib.ps1')
-Stop-WithResult (Invoke-Elevated 'choco-install' @{ Package = $Package } "Installing $Package with Chocolatey.")
+Stop-WithResult (Invoke-Elevated 'choco-install' @{} "Installing $Package with Chocolatey.")

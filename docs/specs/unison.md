@@ -105,7 +105,7 @@ files; obsolete files in a script tree are not pruned.
 * `package.unison`: WinGet `bcpierce00.unison`, Homebrew **formula** `unison`,
   apt `unison`. Verify with `unison -version`; no unobserved file paths.
   Linux APT is probe-only: missing packages require manual installation.
-* `unison.unattended`: kind `unison-hub-login`, common `hub: storage`,
+* `unison.unattended`: kind `unison-hub-login`, common `hub: golth`,
   profile-overridable. Requires the package and, on Windows/macOS,
   `ssh.config`. Linux uses the user's SSH config: `ssh.config` has no Linux
   implementation. Add that dependency if support is added later.
@@ -139,7 +139,9 @@ it. Python 3.9+, stdlib only; copying the script by hand is sufficient.
 
 The user hand-writes `%APPDATA%\unisonw\config.ini` on Windows or
 `~/.config/unisonw/config.ini` elsewhere, containing the SSH hub and absolute
-safe POSIX ledger path. MachineConfigs doesn't write it.
+safe POSIX ledger path. On Windows `unison.settings` installs an exported
+copy and `-Export` saves it ([Export](export.md)); MachineConfigs never
+composes its content.
 
 **Unison profiles (operator decision, 2026-12-16):** on Windows, `unison.profiles` (kind `unison-profiles`) installs the operator's profiles. The builder copies the `documents` source root's `UnisonProfiles` folder (`Z:\Documents\UnisonProfiles` on Ethan-Desktop) into the bundle as `external/documents/UnisonProfiles`, and the consumer copies every file into `%USERPROFILE%\.unison`, keeping subfolders. They are managed files (`managed-file-updates.md`): a `<file>.sha256` record beside each, untouched copies refreshed from a newer bundle, edited copies DRIFT and replaced only with consent after a backup in `.unison\backup\`. Nothing else in `.unison` is changed or deleted: Unison's archives (`ar*`, `fp*`), logs and other profiles stay. Unison only reads `*.prf` as profiles, so the `.sha256` records don't disturb it; Unison's optional central backups (`backuplocation = central`) also default to `.unison\backup`, where the managed backups have timestamped names. The profiles are a snapshot from the build; rebuild after changing them. It is Windows-only, so profiles include it directly instead of through the cross-platform `unison` group.
 The wrapper adds no Unison flags/defaults and leaves sync attached to the

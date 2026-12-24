@@ -26,9 +26,7 @@ configurations:
       provider: winget
       package: Anomaly.OpenCode.Desktop
       launch: aumid@ai.opencode.desktop
-      verify:
-        files: ['%LOCALAPPDATA%\Programs\@opencode-aidesktop\OpenCode.exe']
-        note: Path seen on Ethan-Desktop, Windows 11 build 26200, on 2026-12-16.
+      # Registration can exist without the runtime executable; verify manually.
   # The Microsoft Store edition, as installed on Ethan-Desktop (not winget's Spotify.Spotify).
   package.spotify:
     windows:

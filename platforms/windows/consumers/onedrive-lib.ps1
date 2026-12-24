@@ -26,7 +26,7 @@ function Uninstall-OneDrive($Install) {
         return "its registered uninstall command is not recognized: '$($Install.Command)'. Uninstall it in Settings > Apps."
     }
     $file = if ($Matches[1]) { $Matches[1] } else { $Matches[2] }
-    $process = Start-Process -FilePath $file -ArgumentList $Matches[3].Trim() -PassThru
+    $process = Start-Process -FilePath $file -ArgumentList $Matches[3].Trim() -NoNewWindow -PassThru
     $null = $process.Handle  # without this, ExitCode stays empty
     if (-not $process.WaitForExit(300000)) {
         return 'the uninstaller is still running after 5 minutes; finish it at the desktop, then run apply again.'

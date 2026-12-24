@@ -40,7 +40,7 @@ A configuration `kind` names *what* is wanted (`remote-login`, `power-settings`,
 
 ## Node model
 
-Execution-plan schema **2** nodes carry `id`, `kind`, `name`,
+Execution-plan schema **3** (which added `stage`, `asks`, `session`, `export_only` and `export`) nodes carry `id`, `kind`, `name`,
 `selected_via`, `depends_on`, `supported`, `detail`, kind-specific data and
 behavior traits. IDs are catalog IDs such as `package.git`, `ssh.config`,
 `onepassword.session`; there is no `type` or edge-prefix translation.
@@ -64,7 +64,7 @@ Edges come from one `requires: [id, …]` in each OS block. Checks are
 directly selectable configurations with their own requirements.
 Profile pin lists derive the sole extra edges; see [Pinned apps](pinned-apps.md).
 
-**Ordering:** dependency-first Kahn ordering. Among available nodes, configurations precede applications, with IDs breaking ties within each phase. An application still runs before a configuration that explicitly depends on it.
+**Ordering:** dependency-first Kahn ordering. Among available nodes, the [stage](unattended-apply.md#how-a-stage-is-derived) comes first, then configurations precede applications, with IDs breaking ties. An application still runs before a configuration that explicitly depends on it.
 Unknown references, cycles and excluded requirements fail builds.
 **Missing OS block:** selecting any such entry fails the build with sources
 and a `configuration_excludes` hint. **Missing consumer:** an existing OS
@@ -102,7 +102,7 @@ A found file proves that the file is there, **not that the app starts**. The che
 
 ## Consumer exit-code contract
 
-Every consumer's `verify` and `apply` modes use: **0** converged · **2** usage error · **3** unsupported · **4** missing (apply would fix) · **5** drift/conflict (apply refuses; review manually). Anything else is FAILED. The last line of output becomes the report detail. Verify modes now detect drift explicitly, so audit can tell "absent" from "present but modified". Before, both exited 4.
+Every consumer's `verify` and `apply` modes use: **0** converged · **2** usage error · **3** unsupported · **4** missing (apply would fix) · **5** drift/conflict (apply refuses; review manually) · **6** skipped (needed approval this run did not have). Anything else is FAILED. The last line of output becomes the report detail. Verify modes now detect drift explicitly, so audit can tell "absent" from "present but modified". Before, both exited 4.
 
 Changes to consumers made with this contract:
 - `profile-snippets.sh`: fixed a guard that compared `bash:Darwin` with `bash-profile-snippet:Darwin`, so it never matched and every Bash/Zsh snippet run exited 2 on macOS and Linux. Verify now classifies drift (unmanaged loader, edited snippet, modified hook block).
@@ -115,15 +115,16 @@ Changes to consumers made with this contract:
 ## Modes
 
 ```text
-configuremachine.sh --profile mack (--dry-run | --audit | --apply | --list) [--only ID ...] [--json] [--non-interactive]
-configuremachine.ps1 -Profile ID (-DryRun | -Audit | -Apply | -List) [-Only ID,...] [-Json] [-NonInteractive]
+configuremachine.sh --profile mack (--dry-run | --audit | --apply | --export | --list) [--only ID ...] [--json] [--non-interactive]
+configuremachine.ps1 -Profile ID (-DryRun | -Audit | -Apply | -Export | -List) [-Only ID,...] [-Json] [-NonInteractive]
 ```
 
 - **`--dry-run`**: prints the pool in execution order with each node's prerequisites. It probes nothing, retrieves nothing and changes nothing.
 - **`--audit`**: probes every node and changes no machine state (the engine never calls `apply`). If 1Password is signed out it offers to test or skip that check; see below. It runs live, non-mutating WireGuard handshake, route, TCP 445 and `op whoami` checks, never vault reads. A blocked node is still probed, for example `BLOCKED by wireguard.smb-path; observed MISSING: no Keychain credential`. Already-present state may be CONVERGED even when upstream readiness is down. Eligible file DRIFT says apply will offer replacement; audit never offers it.
 - **`--apply`**: walks the pool in order. Satisfied nodes are left alone except `refresh_on_apply`. MANUAL and UNSUPPORTED are never forced; FAILED packages are not reinstalled (`reapply_on_failed: false`). Eligible DRIFT files may offer backup-and-replace, never without consent. Blockers prevent mutations and secret access. Applied nodes are probed again; independent nodes continue after failures. Homebrew uses `HOMEBREW_NO_INSTALL_UPGRADE=1` and `HOMEBREW_NO_AUTO_UPDATE=1`.
+- **`--export`**: before a reset, writes the exports and probes only what they wait for; see [Export](export.md).
 - **`--only ID`**: limits to an exact catalog ID (`package.git`, `ssh.config`, `zsh.example`) plus its dependency closure. There are no prefix shortcuts or snippet-group aliases.
-- **`--json`**: report schema **4** replaces `nodes[].type` with `kind`; IDs and all dependency/blocker references use bare catalog IDs. It retains mode, bundle/host facts, convergence, summary, nodes, root causes, warnings, manual review, skipped and unmanaged lists. Historical schema 2 moved MANUAL items to review; schema 3 exempted audit-waived checks from convergence failures. Prompts go to stderr, never JSON stdout.
+- **`--json`**: report schema **5** adds `exports` and `left_for_you`. Schema 4 replaced `nodes[].type` with `kind`; IDs and all dependency/blocker references use bare catalog IDs. It retains mode, bundle/host facts, convergence, summary, nodes, root causes, warnings, manual review, skipped and unmanaged lists. Historical schema 2 moved MANUAL items to review; schema 3 exempted audit-waived checks from convergence failures. Prompts go to stderr, never JSON stdout.
 - **Exit codes**: 0 = converged (or dry run/list), also when MANUAL items remain for manual review or an audit skipped the 1Password check. 4 = not converged. 2 = usage error.
 
 Removed flags fail with a pointer to their replacement: `--verify`/`--verify-applications` → `--audit`, `--apply-configurations`/`--install-applications` → `--apply`, `--module` → `--only`, `--list-apps`/`--list-modules` → `--list`.

@@ -26,8 +26,8 @@ Shell loaders preserve existing profiles and load selected snippets. These confi
 | `powershell.file-editing` | Windows | Adds file-editing helpers. |
 | `powershell.history-tools` | Windows | Adds command-history helpers. |
 | `powershell.kubectl-tools` | Windows | Adds kubectl helpers; requires a working kubectl to use them. |
-| `powershell.terminal-tab-identity` | Windows | Titles and colors Windows Terminal tabs by SSH target, configured directory, or elevation. |
-| `powershell.terminal-tab-identity-table` | Windows | Supplies the machine and directory colors, admin color, and fallback color in the snippet payload. |
+| `powershell.terminal-tab-identity` | Windows | Colors tabs by machine. Shows the local folder (`LAP · ~`, `LAP · docs`) or SSH target (`↗ TAL`), restoring the local tab on return. |
+| `powershell.terminal-tab-identity-table` | Windows | Set `Machines` colors (e.g. laptop rose, Talos blue), `Aliases` for computer names and `Default.Color` for unknown hosts in `terminal-tab-identity.table.ps1`. |
 | `powershell.watch` | Windows | Adds a helper to rerun a command periodically. |
 | `powershell.windows-path-tools` | Windows | Adds PATH and symlink helpers. |
 

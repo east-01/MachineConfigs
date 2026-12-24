@@ -6,6 +6,7 @@
   "properties": {
     "schema_version": {"const": 2},
     "id": {"type": "string", "pattern": "^[a-z0-9-]+$"},
+    "partial_profile": {"type": "boolean", "description": "A scoped profile that intentionally omits the standard full-machine groups."},
     "identity": {"type": "object", "required": ["hostname", "architecture", "operating_system"], "properties": {"hostname": {"type": "string"}, "architecture": {"type": "string"}, "operating_system": {"enum": ["macos", "windows", "linux"]}, "enrollment_binding": {"type": ["string", "null"]}}},
     "configuration_groups": {"type": "array", "items": {"type": "string"}},
     "configuration_includes": {"type": "array", "items": {"type": "string"}},
