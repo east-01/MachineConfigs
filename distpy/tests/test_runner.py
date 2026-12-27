@@ -1,5 +1,6 @@
 """Tests for the platform-agnostic runner core, adapters and consumer contract."""
 import base64
+import hashlib
 import io
 import json
 import os
@@ -525,6 +526,11 @@ class TraitAndReplacementTests(unittest.TestCase):
         self.assertIn("/managed/backup/saved", result.detail)
 
     def test_replace_prompt_defaults_no_and_only_accepts_yes_on_stderr(self):
+        with patch.object(cli.sys, "stdin", Terminal("\n")):
+            err = Terminal()
+            self.assertFalse(cli.replace_prompt(err)(node("ssh.config"), Result(DRIFT, ownership_repair=True)))
+            self.assertIn("Transfer ownership", err.getvalue())
+            self.assertNotIn("Replace", err.getvalue())
         for answer, expected in (("y\n", True), ("YES\n", True), ("n\n", False),
                                  ("\n", False), ("", False), ("maybe\n", False)):
             with self.subTest(answer=answer), patch.object(cli.sys, "stdin", Terminal(answer)):
@@ -678,11 +684,31 @@ class CliTests(unittest.TestCase):
 
     def test_text_report_sections(self):
         adapter = FakeAdapter({"package.git": (MISSING, "not installed")}, unmanaged=None)
-        _, out, _ = self.run_cli("--audit", adapter=adapter)
+        _, out, _ = self.run_cli("--audit", "--verbose", adapter=adapter)
         for expected in ("Applications", "Configurations", "Needs attention",
                          "Unmanaged on this machine", "inventory not available",
                          "Bundle: v9.9.9", "NOT CONVERGED"):
             self.assertIn(expected, out)
+
+    def test_unmanaged_inventory_only_runs_for_verbose_or_json_reports(self):
+        for mode in ("--audit", "--apply"):
+            adapter = FakeAdapter({}, unmanaged=["winget Microsoft.Edge"])
+            with self.subTest(mode=mode), patch.object(adapter, "unmanaged_inventory",
+                                                       wraps=adapter.unmanaged_inventory) as inventory:
+                code, out, _ = self.run_cli(mode, adapter=adapter)
+                self.assertEqual(code, 0)
+                self.assertNotIn("Unmanaged on this machine", out)
+                self.assertNotIn("Microsoft.Edge", out)
+                inventory.assert_not_called()
+                for flag in ("-v", "--verbose"):
+                    code, out, _ = self.run_cli(mode, flag, adapter=adapter)
+                    self.assertEqual(code, 0)
+                    self.assertIn("Unmanaged on this machine", out)
+                    self.assertIn("winget Microsoft.Edge", out)
+                code, out, _ = self.run_cli(mode, "--json", adapter=adapter)
+                self.assertEqual(code, 0)
+                self.assertEqual(json.loads(out)["unmanaged"], adapter.unmanaged)
+                self.assertEqual(inventory.call_count, 3)
 
     def test_manual_items_only_converge_with_a_manual_review_section(self):
         adapter = FakeAdapter({"package.git": (MANUAL, "installed; verify manually", True)}, unmanaged=[])
@@ -902,7 +928,8 @@ class ProviderTests(unittest.TestCase):
             ("windows", r"%ProgramFiles%\..\a.exe", False), ("windows", r"%ProgramFiles%\**\a.exe", False),
             ("windows", r"\\server\share\a.exe", False), ("windows", "C:/A/a.exe", False),
             ("windows", "", False), ("windows", None, False), ("macos", "Applications/A.app", False),
-            ("macos", "/Applications/../A.app", False), ("linux", "/usr/bin/a", False),
+            ("macos", "/Applications/../A.app", False), ("linux", "/usr/bin/pdbedit", True),
+            ("linux", "usr/bin/a", False), ("linux", "/usr/bin/../a", False),
         ):
             with self.subTest(pattern=pattern):
                 self.assertEqual(providers.valid_program_file(pattern, platform), valid)
@@ -994,11 +1021,8 @@ class MacOSAdapterTests(unittest.TestCase):
     def test_snippet_is_independent_of_loader(self):
         item = {"kind": "zsh-profile-snippet", "name": "zsh.example",
                 "args": ["config/example.zsh", "10"]}
-        self.assertEqual(self.adapter._consumer_argv("replace", item)[2:],
-                         ["replace", "zsh-profile-snippet", "zsh.example", "config/example.zsh", "10"])
-        with patch.object(process, "consumer_replace", return_value=Result(CONVERGED, "backup: saved")) as apply:
-            self.assertEqual(self.adapter.replace(item).status, CONVERGED)
-            self.assertEqual(apply.call_args.args[0][2], "replace")
+        self.assertTrue(self.adapter.uses_resource(item))
+        self.assertIsNone(self.adapter.replace(item), "a review token is mandatory")
 
 
 class LinuxAdapterTests(unittest.TestCase):
@@ -1016,8 +1040,8 @@ class LinuxAdapterTests(unittest.TestCase):
 
     def test_snippet_loader_and_replacement_contract(self):
         snippet = node("bash.example", kind="bash-profile-snippet", args=["config/example.sh", "10"])
-        self.assertEqual(self.adapter._argv("replace", snippet)[2:],
-                         ["replace", "bash-profile-snippet", "bash.example", "config/example.sh", "10"])
+        self.assertTrue(self.adapter.uses_resource(snippet))
+        self.assertIsNone(self.adapter.replace(snippet))
         loader = node("shell.bash-loader", kind="bash-profile-loader",
                       members=[{"id": "bash.example", "source": "config/example.sh", "order": 10}])
         self.assertEqual(self.adapter._argv("verify", loader)[2:],
@@ -1411,6 +1435,10 @@ class ProfileSnippetConsumerTests(unittest.TestCase):
         return text
 
     def consumer(self, mode, loader=False):
+        if not loader:
+            from extfd_fixture import invoke
+            done = invoke(self.home, mode, "bash-profile-snippet", "bash.example", self.source, platform="linux")
+            return done.returncode, done.stdout
         script = self._posix(ROOT / "platforms" / "shared" / "consumers" / "profile-snippets.sh")
         completed = subprocess.run(
             [_bash(), script, mode, "bash-profile-loader" if loader else "bash-profile-snippet",
@@ -1446,19 +1474,38 @@ class ProfileSnippetConsumerTests(unittest.TestCase):
         self.assertEqual(self.consumer("replace", loader=True)[0], 5)
 
     def test_unrecorded_equal_file_is_adopted_but_unknown_edits_are_drift(self):
-        self.assertEqual(self.consumer("apply")[0], 0)
         installed = self.home / ".config/machineconfigs/bash/snippets/bash.example.snippet"
-        record = Path(str(installed) + ".sha256")
-        self.assertTrue(record.is_file())
-        record.unlink()
-        self.assertEqual(self.consumer("verify")[0], 0)
-        self.assertFalse(record.exists(), "verify must be read-only")
+        installed.parent.mkdir(parents=True)
+        installed.write_bytes(self.source.read_bytes())
+        self.assertEqual(self.consumer("verify")[0], 4)
+        self.assertFalse((self.home / "State").exists(), "verify must be read-only")
         self.assertEqual(self.consumer("apply")[0], 0)
-        self.assertTrue(record.is_file())
-        record.unlink()
+        from extfd_fixture import isolated, r
+        with isolated(self.home):
+            r.api.retire("machineconfigs", set(), writing=True)
         installed.write_text("unknown origin\n")
         self.assertEqual(self.consumer("verify")[0], 5)
         self.assertEqual(self.consumer("apply")[0], 5)
+
+    def test_synced_snippet_reconciles_only_its_stale_record(self):
+        self.assertEqual(self.consumer("apply")[0], 0)
+        installed = self.home / ".config/machineconfigs/bash/snippets/bash.example.snippet"
+        record, = (self.home / "State").glob("*.state.json")
+        old_hash = record.read_bytes()
+        self.source.write_bytes(b"# synced edit\n")
+        installed.write_bytes(self.source.read_bytes())
+        os.utime(installed, (1000000000, 1000000000))
+        previous = installed.stat().st_mtime_ns
+        self.assertEqual(self.consumer("verify")[0], 4)
+        self.assertEqual(record.read_bytes(), old_hash)
+        self.assertEqual(self.consumer("apply")[0], 0)
+        self.assertEqual(json.loads(record.read_bytes())["data"]["files"]["."],
+                         hashlib.sha256(installed.read_bytes()).hexdigest())
+        recorded = record.stat().st_mtime_ns
+        self.assertEqual(self.consumer("apply")[0], 0)
+        self.assertEqual(record.stat().st_mtime_ns, recorded)
+        self.assertEqual(installed.stat().st_mtime_ns, previous)
+        self.assertFalse((installed.parent / "backup").exists())
 
     def test_outdated_source_updates_but_edited_file_requires_replace(self):
         self.assertEqual(self.consumer("apply")[0], 0)
@@ -1468,8 +1515,8 @@ class ProfileSnippetConsumerTests(unittest.TestCase):
         self.assertEqual(self.consumer("verify")[0], 4)
         self.assertEqual(self.consumer("apply")[0], 0)
         self.assertEqual(installed.read_text(), self.source.read_text())
-        backups = list((installed.parent / "backup").glob("*"))
-        self.assertTrue(any(path.read_text() == original for path in backups if path.is_file()))
+        from extfd_fixture import backups
+        self.assertIn(original, [data.decode().replace("\r\n", "\n") for data in backups(self.home)])
         installed.write_text("local edits\n")
         self.assertEqual(self.consumer("verify")[0], 5)
         code, output = self.consumer("replace")
@@ -1495,22 +1542,10 @@ class PowerShellSnippetConsumerTests(unittest.TestCase):
         self.temp.cleanup()
 
     def consumer(self, mode):
-        payload = base64.b64encode(json.dumps(
-            [{"Id": "powershell.example", "Source": str(self.source), "Order": 10}]
-        ).encode("utf-8")).decode("ascii")
-        dispatch = ROOT / "platforms" / "windows" / "consumers" / "dispatch.ps1"
-        command = (
-            f"$global:PROFILE = [pscustomobject]@{{ CurrentUserAllHosts = '{self.profile}' }}; "
-            f"& '{dispatch}' -Mode {mode} -Kind powershell-profile-snippet "
-            f"-ConfigId powershell.example -Source '{self.source}' -Order 10; "
-            "exit $LASTEXITCODE"
-        )
-        completed = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
-            env=dict(os.environ, LOCALAPPDATA=str(self.local)),
-            capture_output=True, text=True, check=False,
-        )
-        return completed.returncode, completed.stdout + completed.stderr
+        from extfd_fixture import invoke
+        done = invoke(self.local.parent, mode, "powershell-profile-snippet", "powershell.example",
+                      self.source, local=self.local)
+        return done.returncode, done.stdout
 
     def test_missing_apply_verify_then_drift(self):
         self.assertEqual(self.consumer("verify")[0], 4)

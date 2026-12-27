@@ -2,18 +2,11 @@
 param(
     [Parameter(Mandatory = $true)][ValidateSet('apply', 'verify', 'replace')][string]$Mode,
     [Parameter(Mandatory = $true)][string]$Kind,
-    [string]$ConfigId,
-    [string]$Source,
-    [int]$Order = 0,
     [AllowEmptyString()][string]$SnippetsBase64
 )
 $ErrorActionPreference = 'Stop'
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { exit 3 }
 switch ($Kind) {
-    'powershell-profile-snippet' {
-        & (Join-Path $PSScriptRoot 'profile-snippets.ps1') -Mode $Mode -Kind $Kind -ConfigId $ConfigId -Source $Source -Order $Order
-        exit $LASTEXITCODE
-    }
     'powershell-profile-loader' {
         try {
             $json = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($SnippetsBase64))

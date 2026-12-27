@@ -36,6 +36,7 @@
     "wireguard"
   ],
   "configuration_includes": [
+    "agents.configs",
     "export.store",
     "package.paintdotnet",
     "power.always-on",
@@ -46,6 +47,7 @@
     "unison.settings"
   ],
   "configuration_excludes": [
+    "desktop.setup-launcher",
     "os.system-settings",
     "package.amd-software",
     "package.elgato-4k-capture-utility",

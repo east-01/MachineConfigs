@@ -18,6 +18,7 @@ dev:
   - package.git
   - package.vscode
   - package.node-24
+  - package.opencode-cli
   - package.python-3.13
   - package.uv
 dev-expanded:

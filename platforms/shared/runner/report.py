@@ -7,7 +7,7 @@ import sys
 from collections import Counter
 from typing import Dict, List, Optional, Sequence
 
-from . import exporting
+from . import exporting, state
 from .model import (
     BLOCKED, CONVERGED, DRIFT, FAILED, MANUAL, MISSING, PLANNED, SATISFIED,
     SKIPPED, STATUSES, UNSUPPORTED, WARNING, CONVERGED_STATES, NodeReport,
@@ -130,7 +130,7 @@ def _use_color(stream) -> bool:
 
 
 def render_text(document: dict, reports: Sequence[NodeReport], color: Optional[bool] = None,
-                exports: Optional[Sequence[NodeReport]] = None) -> str:
+                exports: Optional[Sequence[NodeReport]] = None, *, verbose: bool = False) -> str:
     color = _use_color(sys.stdout) if color is None else color
 
     def paint(status: str) -> str:
@@ -167,7 +167,8 @@ def render_text(document: dict, reports: Sequence[NodeReport], color: Optional[b
         lines.append("")
     headings = list(dict.fromkeys([*SECTIONS, *(item.node.get("section", "Configurations") for item in reports)]))
     for heading in (() if mode == "dry-run" else headings):
-        section = [report for report in reports if report.node.get("section", "Configurations") == heading]
+        section = [report for report in reports if report.node.get("section", "Configurations") == heading
+                   and not report.manually_verified]
         if not section:
             continue
         lines.append(heading)
@@ -200,6 +201,13 @@ def render_text(document: dict, reports: Sequence[NodeReport], color: Optional[b
         if review:
             lines.append("Manual review (outside automation; check or install by hand)")
             lines.extend(f"  - {report.id}: {report.detail}" for report in review)
+            if mode == "apply" and any(state.can_confirm(item.node, item) for item in review):
+                lines.append("  Run mcfg verify to confirm these packages after testing them.")
+            lines.append("")
+        if document.get("removal_review"):
+            lines.append("Removal review (previously confirmed, no longer selected)")
+            lines.extend(f"  - {key}" for key in document["removal_review"])
+            lines.append("  Check whether these apps are still installed and needed. Confirmation never authorizes removal.")
             lines.append("")
         untested = skipped(reports)
         if untested:
@@ -221,9 +229,9 @@ def render_text(document: dict, reports: Sequence[NodeReport], color: Optional[b
                     lines.append(f"  {group}:")
                     lines.extend(f"    - {item['id']}: {item['detail']}" for item in members)
             if any(item["group"] == LEFT_GROUPS[0] for item in left):
-                lines.append("  Restart Windows, then run the Finish MachineConfigs setup launcher.")
+                lines.append("  Restart Windows, then sign in. If recovery doesn't start, run mcfg resume.")
             lines.append("")
-    if mode not in ("dry-run", "export"):
+    if verbose and mode in ("apply", "audit"):
         unmanaged = document.get("unmanaged")
         lines.append("Unmanaged on this machine (informational; never changed)")
         if unmanaged is None:
@@ -236,6 +244,9 @@ def render_text(document: dict, reports: Sequence[NodeReport], color: Optional[b
 
     summary = document.get("summary", {})
     lines.append("Summary: " + ", ".join(f"{count} {status}" for status, count in summary.items()))
+    manual_count = sum(item.manually_verified for item in reports)
+    if manual_count:
+        lines.append(f"Previously verified by you: {manual_count} (details in --json).")
     if mode == "dry-run":
         lines.append("Dry run only: nothing was probed, retrieved or changed.")
     elif mode == "export":
@@ -251,10 +262,16 @@ def render_text(document: dict, reports: Sequence[NodeReport], color: Optional[b
         count = len(document.get("manual_review") or [])
         if count:
             notes.append(f"{count} item{'s' if count != 1 else ''} for manual review")
+        if document.get("removal_review"):
+            notes.append("removal review")
         listed = " and ".join(filter(None, [", ".join(notes[:-1]), *notes[-1:]]))
         suffix = f", with {listed} above" if notes else ""
         every = "Every other automated node" if untested_count else "Every automated node"
-        lines.append(f"Result: CONVERGED{suffix}. {every} is in place and verified.")
+        cached = sum(item.action == "cached" for item in reports)
+        if cached:
+            lines.append(f"Result: CONVERGED{suffix}. Reused {cached} saved checks; use mcfg audit for live verification.")
+        else:
+            lines.append(f"Result: CONVERGED{suffix}. {every} is in place and verified.")
     else:
         lines.append("Result: NOT CONVERGED. See 'Needs attention' above.")
     return "\n".join(lines)

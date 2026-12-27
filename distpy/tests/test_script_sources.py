@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "distpy"))
 sys.path.insert(0, str(ROOT / "platforms/shared"))
 import build
+import external
 import sources
 from runner.adapter import Adapter
 from runner.model import CONVERGED, MISSING
@@ -99,12 +100,84 @@ class SourceTests(unittest.TestCase):
     def test_provenance_uses_bundled_hashes_no_local_paths(self):
         (self.external / "tool.py").write_bytes(b"script")
         definitions = {"tool.one": {"windows": {"source": {"type": "external-file", "root": "scripts", "path": "tool.py"}}}}
+        progress = []
         with patch("build.ROOT", self.root):
-            build.safe_copy_selected_config("tool.one", definitions["tool.one"], "windows", self.payload)
-            provenance = build.external_provenance(["tool.one"], definitions, "windows", self.payload)
+            groups = build.external_groups({"tool.one": "scripts"}, definitions, "windows")
+            reviewed = external.run(groups, progress.append)
+            external.run(groups, progress.append, payload=self.payload, approved=reviewed)
+            provenance = external.provenance(reviewed)
+            external.verify_staged(provenance, [
+                {"path": "external/scripts/tool.py", "sha256": build.file_hash(self.payload / "external/scripts/tool.py")}
+            ])
+        self.assertIn("Reviewing tool.one (scripts)", progress)
+        self.assertIn("Copying tool.one (scripts)", progress)
+        self.assertNotIn(str(self.external), str(progress))
         self.assertEqual(provenance[0]["state"], "not-a-git-checkout")
         self.assertEqual(provenance[0]["files"], [{"path": "external/scripts/tool.py", "sha256": hashlib.sha256(b"script").hexdigest()}])
         self.assertNotIn(str(self.external), json.dumps(provenance))
+
+    def test_directory_checks_ancestors_once_and_checks_every_child(self):
+        directory = self.external / "profiles"
+        (directory / "more").mkdir(parents=True)
+        for name in ("a", "b", "more/c", "more/d", "more/e"):
+            (directory / name).write_text("fixture")
+        task = {"source": {"type": "external-file", "root": "scripts", "path": "profiles"}}
+        with patch.object(sources, "assert_unlinked", wraps=sources.assert_unlinked) as parents, \
+                patch.object(sources, "reject_link", wraps=sources.reject_link) as checked, \
+                patch.object(sources, "git_state", wraps=sources.git_state) as git:
+            result = external.scan(self.external, {"sync.profiles": task}, self.assertTrue)
+        parents.assert_called_once()
+        git.assert_called_once()
+        paths = [Path(call.args[0]) for call in checked.call_args_list]
+        self.assertEqual(len(paths), len(set(paths)))
+        self.assertTrue(set(directory.rglob("*")) <= set(paths))
+        self.assertEqual(len(result["hashes"]), 5)
+
+    def test_copy_rechecks_directory_membership_and_links_after_review(self):
+        directory = self.external / "profiles"
+        directory.mkdir()
+        (directory / "a").write_text("fixture")
+        task = {"source": {"type": "external-file", "root": "scripts", "path": "profiles"}}
+        groups = {"scripts": {"base": str(self.external), "tasks": {"sync.profiles": task}}}
+        approved = external.run(groups, self.assertTrue)
+        (directory / "extra").write_text("unreviewed")
+        with self.assertRaisesRegex(ValueError, "changed since review"):
+            external.run(groups, self.assertTrue, payload=self.payload, approved=approved)
+        self.assertFalse(self.payload.exists())
+        (directory / "extra").unlink()
+        outside = self.root / "outside"
+        directory.rename(outside)
+        if os.name == "nt":
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(directory), str(outside)],
+                           check=True, capture_output=True)
+        else:
+            directory.symlink_to(outside, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "Linked"):
+            external.run(groups, self.assertTrue, payload=self.payload, approved=approved)
+        self.assertFalse(self.payload.exists())
+
+    def test_export_worker_checks_only_named_files_and_refuses_incomplete_pair(self):
+        spec = {"kind": "ssh-identity", "export": {"files": ["id", "id.pub"]},
+                "source": {"type": "external-file", "root": "scripts", "path": "pair"}}
+        definitions = {"ssh.identity": {"windows": spec}}
+        with patch("build.ROOT", self.root):
+            groups = build.external_groups({"ssh.identity": "scripts"}, definitions, "windows", before_export=True)
+        empty = external.run(groups, self.assertTrue)
+        self.assertEqual(empty["scripts"]["paths"], {"ssh.identity": []})
+        pair = self.external / "pair"
+        (pair / "backup").mkdir(parents=True)
+        (pair / "backup/id").write_text("old fixture")
+        (pair / "id").write_text("current fixture")
+        with self.assertRaisesRegex(ValueError, "only partly exported"):
+            external.run(groups, self.assertTrue)
+        (pair / "id.pub").write_text("public fixture")
+        with self.assertRaisesRegex(ValueError, "changed since review"):
+            external.run(groups, self.assertTrue, payload=self.payload, approved=empty)
+        reviewed = external.run(groups, self.assertTrue)
+        self.assertEqual(set(reviewed["scripts"]["hashes"]), {"external/scripts/pair/id", "external/scripts/pair/id.pub"})
+        self.assertNotIn("current fixture", json.dumps(reviewed))
+        external.run(groups, self.assertTrue, payload=self.payload, approved=reviewed)
+        self.assertFalse(list(self.payload.rglob("backup")))
 
     def test_bin_directory_requires_entry(self):
         directory = self.root / "config/tool"
@@ -137,8 +210,15 @@ class PlanTests(unittest.TestCase):
                     "--non-interactive", "--output-root", str(root / "output")]
             fixture = Path(__file__).resolve().parent / "fixtures/profiles/desktop-unison.json"
             with patch.object(sys, "argv", argv), patch("sources.load_roots", return_value=mapping), \
-                    patch("build.load_profiles", return_value={"desktop-unison": fixture}), patch("build.CONSOLE"):
+                    patch("build.load_profiles", return_value={"desktop-unison": fixture}), patch("build.CONSOLE") as console:
                 self.assertEqual(build.main(), 0)
+            messages = [call.args[0] for call in console.print.call_args_list if call.args]
+            titles = [getattr(message, "title", None) for message in messages]
+            warning = titles.index("This bundle contains private keys")
+            self.assertIn("Reviewing ssh.identity (machine-secrets)", messages[:warning])
+            self.assertLess(warning, titles.index("External payload review"))
+            self.assertIn("Copying ssh.identity (machine-secrets)", messages[warning:])
+            self.assertNotIn("test-only private key fixture", str(messages))
             manifest_path = next((root / "output").glob("*/BUILD-MANIFEST.json"))
             manifest = json.loads(manifest_path.read_text())
             self.assertEqual(manifest["build_machine"], build.socket.gethostname())
@@ -152,6 +232,9 @@ class PlanTests(unittest.TestCase):
     def test_unison_group_all_platforms_and_path_first(self):
         for platform in build.PLATFORMS:
             profile = {"id": "test", "identity": {"operating_system": platform}, "configuration_groups": ["unison"]}
+            if platform == "linux":
+                profile["configuration_settings"] = {
+                    "unison.wrapper": {"runtime_source": "/mnt/storage/Prog/Scripts/unisonw/unisonw.py"}}
             if platform != "windows":
                 profile["configuration_includes"] = ["bash.example"]
             ids, definitions, reasons = build.resolve_machine_selections_with_sources(profile)
@@ -215,13 +298,15 @@ class WindowsScriptTests(unittest.TestCase):
         self.shim = self.home / "Local/MachineConfigs/bin/demo.cmd"
 
     def ps(self, text):
+        from windows_guard import GUARD
         harness = self.home / "harness.ps1"
-        harness.write_text(f"$env:LOCALAPPDATA = '{self.home / 'Local'}'\n" + text, encoding="utf-8")
+        harness.write_text(GUARD + f"$env:LOCALAPPDATA = '{self.home / 'Local'}'\n" + text, encoding="utf-8")
         return subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                                "-File", str(harness)], capture_output=True, text=True, timeout=30)
 
     def invoke(self, mode, expected=0):
-        result = self.ps(f"& '{ROOT / 'platforms/windows/consumers/bin-script.ps1'}' -Mode {mode} -Source '{self.source}' -Command demo\nexit $LASTEXITCODE")
+        from extfd_fixture import invoke
+        result = invoke(self.home, mode, "bin-script", "scripts.demo", self.source, "demo", "")
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
 
     def test_install_update_drift_replace_shim(self):
@@ -241,7 +326,8 @@ class WindowsScriptTests(unittest.TestCase):
         self.invoke("apply", 5)
         self.invoke("replace")
         self.invoke("verify")
-        self.assertTrue(list((self.target.parent / "backup").iterdir()))
+        from extfd_fixture import backups
+        self.assertIn(b"# edit\r\n", backups(self.home))
 
     def test_user_path_redirected_hkcu(self):
         # Override HKCU only inside the child, and restore/remove the isolated key.
@@ -292,7 +378,7 @@ exit 0
         result = subprocess.run(["cmd", "/c", "mklink", "/J", str(linked), str(outside)], capture_output=True)
         self.assertEqual(result.returncode, 0)
         for mode in ("verify", "apply", "replace"):
-            self.invoke(mode, 5)
+            self.invoke(mode, 1)
         self.assertEqual(list(outside.iterdir()), [])
 
 
@@ -325,8 +411,8 @@ class UnixScriptTests(unittest.TestCase):
         return subprocess.run([BASH, *args], env=self.env, capture_output=True, text=True, timeout=30)
 
     def invoke(self, mode, expected=0):
-        script = ROOT / "platforms/shared/consumers/bin-script.sh"
-        result = self.bash(self.posix(script), mode, self.posix(self.source), "demo", "", "linux")
+        from extfd_fixture import invoke
+        result = invoke(self.home, mode, "bin-script", "scripts.demo", self.source, "demo", "", platform="linux")
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
 
     def test_install_update_drift_replace_and_shim(self):
@@ -355,12 +441,15 @@ class UnixScriptTests(unittest.TestCase):
         snippet = self.home / "path-snippet"
         snippet.write_text(build.path_snippet("~/.config/machineconfigs/bin"), newline="\n")
         loader = ROOT / "platforms/shared/consumers/profile-snippets.sh"
-        consumer = ROOT / "platforms/shared/consumers/path-item.sh"
         def invoke(script, *args):
             return self.bash("-c", 'export PATH="$1:$PATH"; shift; exec /bin/bash "$@"',
                              "test", self.posix(self.fake), self.posix(script), *args)
         for mode, expected in (("verify", 4), ("apply", 0), ("verify", 0)):
-            result = invoke(consumer, mode, "path.test", "bash", self.posix(snippet))
+            from extfd_fixture import invoke as resource
+            generated = snippet.with_suffix(".bash")
+            generated.write_bytes(snippet.read_bytes())
+            result = resource(self.home, mode, "path-item", "path.test", generated, platform="linux",
+                              path_members=[{"source": generated.name}])
             self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         result = invoke(loader, "apply", "bash-profile-loader", "path.test", self.posix(snippet), "0")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -377,8 +466,9 @@ class UnixScriptTests(unittest.TestCase):
         (directory / "nested").mkdir(parents=True)
         (directory / "nested/main.py").write_text("# entry\n")
         (directory / "helper.py").write_text("# helper\n")
-        script = ROOT / "platforms/shared/consumers/bin-script.sh"
-        result = self.bash(self.posix(script), "apply", self.posix(directory), "demo", "nested/main.py", "linux")
+        from extfd_fixture import invoke
+        result = invoke(self.home, "apply", "bin-script", "scripts.demo", directory, "demo", "nested/main.py",
+                        platform="linux")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         target = self.home / ".config/machineconfigs/scripts/demo"
         self.assertEqual((target / "nested/main.py").read_text(), "# entry\n")

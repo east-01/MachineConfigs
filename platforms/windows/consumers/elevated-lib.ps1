@@ -108,6 +108,8 @@ function Resolve-ElevatedRequest {
         }
         'endpoint-switch' {
             if ($arguments.Count -ne 8) { throw "$NodeId has invalid arguments." }
+            # The interactive desktop belongs to the runner, even with alternate UAC credentials.
+            $request.Sid = $UserSid
             $fields = 'TunnelName', 'EndpointHostname', 'Port', 'LocalEndpoint', 'RemoteEndpoint', 'ProbeAddress', 'CooldownSeconds', 'VerificationSeconds'
             for ($index = 0; $index -lt $fields.Count; $index++) { $request[$fields[$index]] = $arguments[$index] }
         }

@@ -6,6 +6,9 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
+from extfd_fixture import invoke, backups, r
+from windows_guard import GUARD
 
 ROOT = Path(__file__).resolve().parents[2]
 WINDOWS = ROOT / "platforms/windows/consumers"
@@ -29,37 +32,22 @@ class ManagedFilesMixin:
         self.check("verify", 4)
         self.assertFalse(self.target.exists())
         self.check("apply")
-        record = Path(str(self.target) + ".sha256")
-        self.assertTrue(record.is_file())
+        original = self.target.read_bytes()
         self.check("verify")
         self.source.write_bytes(b"# updated\n")
         self.check("verify", 4)
         self.check("apply")
-        backups = list((self.target.parent / "backup").iterdir())
-        self.assertEqual(len(backups), 1)
-        self.assertIn(b"# original\n", backups[0].read_bytes())
-        self.target.write_bytes(b"# local edit\n")
+        self.assertEqual(backups(self.home), [original])
+        self.target.write_bytes(b"# local edit")
         self.check("verify", 5)
         self.check("apply", 5)
         self.check("replace")
         self.check("verify")
-        backups = list((self.target.parent / "backup").iterdir())
-        self.assertEqual(len(backups), 2)
-        self.assertTrue(any(p.read_bytes() == b"# local edit\n" for p in backups))
-        self.assert_backup_permissions(backups)
-        record.unlink()
-        self.check("verify")
-        self.assertFalse(record.exists(), "verify must not adopt")
-        self.check("apply")
-        self.assertTrue(record.exists())
-        record.unlink()
-        self.target.write_bytes(b"# unknown\n")
-        self.check("verify", 5)
-        self.check("apply", 5)
-
-    def assert_backup_permissions(self, backups):
-        pass
-
+        self.assertIn(b"# local edit", backups(self.home))
+        self.assertFalse(Path(str(self.target) + ".sha256").exists())
+        self.assertFalse((self.target.parent / "backup").exists())
+        for path in (self.home / "State").glob("*.backup-*.json"):
+            r.fs.private(path, False, False)
 
 @unittest.skipUnless(os.name == "nt", "Windows PowerShell consumer")
 class WindowsSnippetTests(ManagedFilesMixin, unittest.TestCase):
@@ -70,28 +58,14 @@ class WindowsSnippetTests(ManagedFilesMixin, unittest.TestCase):
     def ps(self, text):
         script = self.home / "harness.ps1"
         script.write_text(
-            f"$env:LOCALAPPDATA = '{self.home / 'Local'}'\n"
+            GUARD + f"$env:LOCALAPPDATA = '{self.home / 'Local'}'\n"
             f"$PROFILE = [pscustomobject]@{{ CurrentUserAllHosts = '{self.home / 'profile.ps1'}' }}\n"
             + text, encoding="utf-8")
         return subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                                "-File", str(script)], capture_output=True, text=True, timeout=30)
 
     def invoke(self, mode):
-        return self.ps(
-            f"& '{WINDOWS / 'dispatch.ps1'}' -Mode {mode} -Kind powershell-profile-snippet "
-            f"-ConfigId test.one -Source '{self.source}'\nexit $LASTEXITCODE")
-
-    def assert_backup_permissions(self, backups):
-        for path in backups:
-            result = self.ps(f"""
-$acl = Get-Acl -LiteralPath '{path}'
-$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-if (-not $acl.AreAccessRulesProtected) {{ exit 1 }}
-foreach ($rule in $acl.Access) {{
-    if ($rule.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value -ne $sid) {{ exit 2 }}
-}}
-exit 0""")
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return invoke(self.home, mode, "powershell-profile-snippet", "test.one", self.source)
 
     def loader(self, mode, entries=()):
         import base64
@@ -133,7 +107,7 @@ exit 0""")
             self.skipTest("cannot create junction")
         self.addCleanup(lambda: junction.rmdir() if junction.exists() else None)
         for mode in ("verify", "apply", "replace"):
-            self.check(mode, 5)
+            self.check(mode, 1)
         self.assertEqual(list(outside.iterdir()), [])
 
 
@@ -141,15 +115,21 @@ exit 0""")
 class WindowsSSHTests(WindowsSnippetTests):
     def setUp(self):
         super().setUp()
-        self.target = self.home / "ssh/config.d/machineconfigs-extended.conf"
+        self.target = self.home / ".ssh/config.d/machineconfigs-extended.conf"
 
     def invoke(self, mode):
-        return self.ps(f"& '{WINDOWS / 'ssh-config.ps1'}' -Mode {mode} -ConfigId ssh.config "
-                       f"-Source '{self.source}' -SshDirectory '{self.home / 'ssh'}'\nexit $LASTEXITCODE")
+        def hook(action):
+            return self.ps(f"& '{WINDOWS / 'ssh-config.ps1'}' -Mode {action} -ConfigId ssh.config "
+                           f"-Source '{self.source}' -SshDirectory '{self.home / '.ssh'}'\nexit $LASTEXITCODE")
+        before = hook("verify")
+        if before.returncode not in (0, 4):
+            return before
+        result = invoke(self.home, mode, "ssh-config", "ssh.config", self.source)
+        return result if result.returncode or mode == "verify" else hook("apply")
 
     def test_loader_and_snippet_are_independent(self):
         self.check("apply")
-        config = self.home / "ssh/config"
+        config = self.home / ".ssh/config"
         config.write_text(config.read_text().replace("Include ~", "Include edited/~"))
         before = config.read_bytes()
         for mode in ("verify", "apply", "replace"):
@@ -159,7 +139,7 @@ class WindowsSSHTests(WindowsSnippetTests):
     def test_reparse_ancestor_is_never_followed(self):
         outside = self.home / "outside"
         outside.mkdir()
-        junction = self.home / "ssh"
+        junction = self.home / ".ssh"
         made = subprocess.run(["cmd", "/c", "mklink", "/J", str(junction), str(outside)], capture_output=True)
         if made.returncode:
             self.skipTest("cannot create junction")
@@ -177,12 +157,7 @@ class UnixSnippetTests(ManagedFilesMixin, unittest.TestCase):
         self.env = {**os.environ, "HOME": str(self.home)}
 
     def invoke(self, mode):
-        return subprocess.run(["bash", str(UNIX), mode, "bash-profile-snippet", "test.one", str(self.source)],
-                              env=self.env, capture_output=True, text=True)
-
-    def assert_backup_permissions(self, backups):
-        for path in backups:
-            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        return invoke(self.home, mode, "bash-profile-snippet", "test.one", self.source, platform="linux")
 
     def loader(self, mode):
         return subprocess.run(["bash", str(UNIX), mode, "bash-profile-loader"], env=self.env,
@@ -205,58 +180,23 @@ class UnixSnippetTests(ManagedFilesMixin, unittest.TestCase):
         outside.mkdir()
         (self.home / ".config").symlink_to(outside, target_is_directory=True)
         for mode in ("verify", "apply", "replace"):
-            self.check(mode, 5)
+            self.check(mode, 1)
         self.assertEqual(list(outside.iterdir()), [])
         (self.home / ".config").unlink()
         self.target.parent.mkdir(parents=True)
         self.target.symlink_to(self.home / "nonexistent")
         for mode in ("verify", "apply", "replace"):
-            self.check(mode, 5)
-
-    def test_failed_backup_preserves_target_and_hash(self):
-        self.check("apply")
-        record = Path(str(self.target) + ".sha256")
-        record_before = record.read_bytes()
-        bin_dir = self.home / "failure-bin"
-        bin_dir.mkdir()
-        fake_cat = bin_dir / "cat"
-        fake_cat.write_text(
-            '#!/bin/sh\nif [ "$1" = "$FAIL_BACKUP_TARGET" ]; then\n'
-            '  echo "injected backup copy failure" >&2\n  exit 1\nfi\n'
-            f'exec "{shutil.which("cat")}" "$@"\n')
-        fake_cat.chmod(0o700)
-        self.env.update(PATH=str(bin_dir) + os.pathsep + self.env["PATH"],
-                        FAIL_BACKUP_TARGET=str(self.target))
-        self.source.write_bytes(b"# newer bundled version\n")
-        for mode in ("apply", "replace"):
-            if mode == "replace":
-                self.target.write_bytes(b"# local edit\n")
-            before = self.target.read_bytes()
-            result = self.check(mode, 1)
-            self.assertIn("injected backup copy failure", result.stderr)
-            self.assertEqual(self.target.read_bytes(), before)
-            self.assertEqual(record.read_bytes(), record_before)
-
-    def test_failed_hash_never_adopts_or_updates(self):
-        self.check("apply")
-        record = Path(str(self.target) + ".sha256")
-        before = self.target.read_bytes()
-        record_before = record.read_bytes()
-        bin_dir = self.home / "failure-bin"
-        bin_dir.mkdir()
-        fake_hash = bin_dir / "sha256sum"
-        # Even valid-looking stdout must not hide a hashing failure.
-        fake_hash.write_text("#!/bin/sh\nprintf '%064d  ignored\\n' 0\nexit 1\n")
-        fake_hash.chmod(0o700)
-        self.env["PATH"] = str(bin_dir) + os.pathsep + self.env["PATH"]
-        for mode in ("verify", "apply", "replace"):
             self.check(mode, 1)
-            self.assertEqual(self.target.read_bytes(), before)
-            self.assertEqual(record.read_bytes(), record_before)
-        record.unlink()
-        self.check("apply", 1)
-        self.assertEqual(self.target.read_bytes(), before)
-        self.assertFalse(record.exists())
+
+    def test_failure_preserves_target_and_baseline(self):
+        self.check("apply")
+        record, = (self.home / "State").glob("*.state.json")
+        before = record.read_bytes(), self.target.read_bytes()
+        self.source.write_bytes(b"# update")
+        for module, operation in ((r.content, "backup"), (r.storage.Store, "fingerprint")):
+            with patch.object(module, operation, side_effect=OSError("injected failure")):
+                self.check("apply", 1)
+            self.assertEqual((record.read_bytes(), self.target.read_bytes()), before)
 
     def test_dangling_loader_is_never_replaced(self):
         loader = self.home / ".config/machineconfigs/bash/loader.sh"
@@ -297,8 +237,15 @@ class UnixSSHTests(UnixSnippetTests):
         self.target = self.home / ".ssh/config.d/machineconfigs-extended.conf"
 
     def invoke(self, mode):
-        return subprocess.run(["bash", str(ROOT / "platforms/macos/consumers/ssh-config.sh"),
-                               mode, "ssh.config", str(self.source)], env=self.env, capture_output=True, text=True)
+        def hook(action):
+            return subprocess.run(["bash", str(ROOT / "platforms/macos/consumers/ssh-config.sh"),
+                                   action, "ssh.config", str(self.source)], env=self.env,
+                                  capture_output=True, text=True)
+        before = hook("verify")
+        if before.returncode not in (0, 4):
+            return before
+        result = invoke(self.home, mode, "ssh-config", "ssh.config", self.source, platform="macos")
+        return result if result.returncode or mode == "verify" else hook("apply")
 
     def test_loader_only_and_edited_hook(self):
         self.check("apply")

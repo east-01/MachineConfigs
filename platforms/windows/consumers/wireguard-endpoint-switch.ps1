@@ -24,7 +24,8 @@ $ErrorActionPreference = 'Stop'
 $taskName = 'WireGuard Endpoint Auto-Switch'
 $loginTaskName = $taskName + ' Login Status'
 $bundleRoot = Join-Path (Split-Path -Parent $PSScriptRoot) 'wireguard'
-$managedFiles = @('Set-WireGuardEndpoint.ps1', 'Show-WireGuardEndpointStatus.ps1', 'Start-WireGuardEndpointNotifier.js')
+$managedFiles = @('Set-WireGuardEndpoint.ps1', 'Show-WireGuardEndpointStatus.ps1')
+. (Join-Path $bundleRoot 'EndpointNotifierTask.ps1')
 
 function Stop-Consumer([int]$Code, [string]$Message) {
     if ($Code -eq 0) { [Console]::Out.WriteLine($Message) } else { [Console]::Error.WriteLine($Message) }
@@ -67,7 +68,14 @@ function Get-PendingState {
     if (-not $service) {
         return "no WireGuard tunnel service for $TunnelName; wireguard.talos-tunnel sets it up."
     }
-    $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+    $task = Get-ScheduledTask -TaskPath '\' -TaskName $taskName -ErrorAction SilentlyContinue
+    $login = Get-ScheduledTask -TaskPath '\' -TaskName $loginTaskName -ErrorAction SilentlyContinue
+    # The installer registers both tasks. Check for conflicts before recommending
+    # any repair, even if another file or the SYSTEM task is missing.
+    if ($login) {
+        $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $loginProblem = Get-NotifierTaskProblem $login $InstallRoot $sid
+    }
     if (-not $task) {
         if (Test-HiddenTask) { return "scheduled task '$taskName' exists but only administrators can see it (an older installer); apply reinstalls it readable." }
         return "scheduled task '$taskName' is not installed."
@@ -84,10 +92,10 @@ function Get-PendingState {
         $have = (Get-FileHash -LiteralPath $installed -Algorithm SHA256).Hash
         if ($want -ne $have) { return "$installed differs from this bundle; apply reinstalls it." }
     }
-    if (-not (Get-ScheduledTask -TaskName $loginTaskName -ErrorAction SilentlyContinue)) {
+    if (-not $login) {
         return "scheduled task '$loginTaskName' is not installed."
     }
-    return $null
+    return $loginProblem
 }
 
 try { $pending = Get-PendingState }

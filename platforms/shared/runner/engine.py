@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Callable, Dict, List, Optional, Sequence
 
+from . import state
 from .model import (
     BLOCKED, CONVERGED, DRIFT, FAILED, MANUAL, MISSING, PLANNED, SATISFIED,
     SKIPPED, UNSUPPORTED, WARNING, NodeReport, Result,
@@ -37,6 +38,8 @@ def plan_only(nodes: Sequence[dict]) -> List[NodeReport]:
             reports.append(NodeReport(node, UNSUPPORTED, node.get("detail", "")))
             continue
         detail = node.get("detail", "")
+        if node.get("runtime_source"):
+            detail += f"; initial bundle, then live from {node['runtime_source']}"
         if node.get("export"):
             detail += f"; exports to {node['export']['root']}/{node['export']['path']}"
         flags = []
@@ -81,7 +84,7 @@ def _test_or_skip(node: dict, adapter, probed: Result, ask: Optional[Ask]) -> No
 
 
 def audit(nodes: Sequence[dict], adapter, log: Optional[Log] = None,
-          ask: Optional[Ask] = None) -> List[NodeReport]:
+          ask: Optional[Ask] = None, journal=None) -> List[NodeReport]:
     """Probe every node. Changes no machine state: never calls adapter.apply."""
     reports: Dict[str, NodeReport] = {}
     ordered: List[NodeReport] = []
@@ -93,13 +96,19 @@ def audit(nodes: Sequence[dict], adapter, log: Optional[Log] = None,
         else:
             result = _safe_probe(adapter, node)
             blockers = _blockers(node, reports)
-            if (node.get("live_testable")
+            verified = journal.manual_receipt(node, result) if journal and not blockers else None
+            if verified:
+                report = NodeReport(node, CONVERGED, f"verified {verified}", manually_verified=True,
+                                    observed=f"{result.status}: {result.detail}", present=result.present)
+            elif (node.get("live_testable")
                     and result.status == MISSING and not blockers):
                 report = _test_or_skip(node, adapter, result, ask)
             elif result.status in SATISFIED or not blockers or result.status in (UNSUPPORTED, MANUAL):
-                if result.status == DRIFT and node.get("replace_on_drift"):
-                    result = Result(DRIFT, result.detail + "; --apply will offer to replace")
-                report = NodeReport(node, result.status, result.detail, present=result.present)
+                detail = result.detail
+                if result.status == DRIFT and result.replaceable and node.get("replace_on_drift"):
+                    detail += ("; --apply will offer to repair ownership" if result.ownership_repair
+                               else "; --apply will offer to replace")
+                report = NodeReport(node, result.status, detail, present=result.present, operations=result.operations)
             else:
                 report = NodeReport(
                     node, BLOCKED, f"blocked by {', '.join(blockers)}",
@@ -110,17 +119,34 @@ def audit(nodes: Sequence[dict], adapter, log: Optional[Log] = None,
     return ordered
 
 
+def verify_packages(nodes, adapter, journal, ask, log):
+    """Recheck only pending packages. Never start installers or request elevation."""
+    verified = []
+    for node in nodes:
+        result = _safe_probe(adapter, node)
+        if not state.can_confirm(node, result):
+            log(f"{node['id']}: {result.status}: {result.detail}. Run mcfg apply to recheck.")
+            continue
+        answer = ask(node, result)
+        if answer == "quit":
+            break
+        if answer == "yes":
+            journal.confirm_package(node, result)
+            verified.append(node["id"])
+    return verified
+
+
 def apply(nodes: Sequence[dict], adapter, interactive: bool = True,
-          log: Optional[Log] = None, ask: Optional[Ask] = None) -> List[NodeReport]:
+          log: Optional[Log] = None, ask: Optional[Ask] = None, journal=None) -> List[NodeReport]:
     """Converge as much of the pool as dependencies allow."""
     nodes = [node for node in nodes if not node.get("export_only")]
     staged = any("stage" in node for node in nodes)
     reports: Dict[str, NodeReport] = {}
     ordered: List[NodeReport] = []
-    answers: Optional[Dict[str, bool]] = None
+    answers: Optional[Dict[str, Optional[str]]] = None
     left = False
 
-    def collect() -> Dict[str, bool]:
+    def collect() -> Dict[str, Optional[str]]:
         return _ask_about_edits(nodes, adapter, ask) if interactive and ask is not None else {}
 
     def leave() -> None:
@@ -139,8 +165,13 @@ def apply(nodes: Sequence[dict], adapter, interactive: bool = True,
         node_ask = ask
         if stage == 3 and ask is not None:
             # Asked at the end of stage 1; a file edited since then is kept.
-            node_ask = lambda item, result: (answers or {}).get(item["id"], False)
-        report = _apply_one(node, adapter, reports, interactive, log, node_ask)
+            node_ask = lambda item, result: (item["id"] in (answers or {})
+                                             and answers[item["id"]] == result.review)
+        report = journal.before(node, _blockers(node, reports)) if journal else None
+        if report is None:
+            report = _apply_one(node, adapter, reports, interactive, log, node_ask, journal)
+        if journal:
+            journal.after(report)
         reports[node["id"]] = report
         ordered.append(report)
     if staged and not left:
@@ -153,15 +184,15 @@ def _hook(adapter, name: str, *args):
     return method(*args) if method else None
 
 
-def _ask_about_edits(nodes: Sequence[dict], adapter, ask: Ask) -> Dict[str, bool]:
+def _ask_about_edits(nodes: Sequence[dict], adapter, ask: Ask) -> Dict[str, Optional[str]]:
     """Questions about edited managed files, before the operator leaves."""
-    answers: Dict[str, bool] = {}
+    answers: Dict[str, Optional[str]] = {}
     for node in nodes:
         if node.get("stage") != 3 or not node.get("replace_on_drift") or node.get("supported") is False:
             continue
         before = _safe_probe(adapter, node)
-        if before.status == DRIFT:
-            answers[node["id"]] = ask(node, before)
+        if before.status == DRIFT and before.replaceable and ask(node, before):
+            answers[node["id"]] = before.review
     return answers
 
 
@@ -173,36 +204,58 @@ def interactive_ok(node: dict, interactive: bool, adapter=None) -> bool:
 
 
 def _apply_one(node: dict, adapter, reports: Dict[str, NodeReport],
-               interactive: bool, log: Optional[Log], ask: Optional[Ask] = None) -> NodeReport:
+               interactive: bool, log: Optional[Log], ask: Optional[Ask] = None, journal=None) -> NodeReport:
     if node.get("supported") is False:
         return NodeReport(node, UNSUPPORTED, node.get("detail", ""), action="none")
     before = _safe_probe(adapter, node)
     blockers = _blockers(node, reports)
+    verified = journal.history.verified(node) if journal else None
+    if verified:
+        if before.status == MISSING:
+            # Save before installation: an interruption or a successful reinstall
+            # must never transfer a human check to the replacement.
+            journal.history.forget(node["id"])
+            journal.history.save()
+        elif not blockers and state.can_confirm(node, before):
+            return NodeReport(node, CONVERGED, f"verified {verified}", action="cached",
+                              manually_verified=True, observed=f"{before.status}: {before.detail}",
+                              present=before.present)
+        elif before.status == FAILED:
+            return NodeReport(node, FAILED, before.detail, action="could not verify installation")
     # Nodes whose source of truth lives outside the bundle (for example keys in
     # a vault item) cannot be proven current by a read-only probe; re-run their
     # idempotent apply whenever prerequisites allow.
     refresh = bool(node.get("refresh_on_apply")) and not blockers and interactive_ok(node, interactive, adapter)
     if node.get("advisory"):
         return NodeReport(node, before.status, before.detail, action="advisory; never changed")
-    if before.status in SATISFIED and not refresh:
-        return NodeReport(node, before.status, before.detail, action="already in place")
-    if (before.status == DRIFT and node.get("replace_on_drift") and not blockers):
+    if before.status in SATISFIED and (not refresh or before.verified):
+        return NodeReport(node, before.status, before.detail,
+                          action="already in place" if before.status == CONVERGED else "no change",
+                          operations=before.operations)
+    if (before.status == DRIFT and before.replaceable and node.get("replace_on_drift") and not blockers):
+        kept = "ownership unchanged" if before.ownership_repair else "kept local edits"
         if not interactive or ask is None:
-            return NodeReport(node, DRIFT, before.detail, action="kept local edits (no prompt possible)")
+            return NodeReport(node, DRIFT, before.detail, action=f"{kept} (no prompt possible)",
+                              operations=before.operations)
         if not ask(node, before):
-            return NodeReport(node, DRIFT, "kept local edits (declined)", action="kept local edits (declined)")
+            return NodeReport(node, DRIFT, before.detail if before.ownership_repair else "kept local edits (declined)",
+                              action=f"{kept} (declined)", operations=before.operations)
         try:
-            outcome = adapter.replace(node)
+            outcome = (adapter.deploy_resource(node, True, before.review)
+                       if before.review else adapter.replace(node))
         except Exception as error:
             return NodeReport(node, FAILED, f"replace error: {error}", action="attempted")
         if outcome is None:
             return NodeReport(node, DRIFT, before.detail, action="refused: review manually")
         if outcome.status != CONVERGED:
-            return NodeReport(node, outcome.status, outcome.detail, action="replacement refused")
-        after = _safe_probe(adapter, node)
+            return NodeReport(node, outcome.status, outcome.detail,
+                              action="ownership repair incomplete" if before.ownership_repair else "replacement refused",
+                              operations=outcome.operations)
+        after = Result(CONVERGED) if outcome.verified else _safe_probe(adapter, node)
         return NodeReport(node, after.status if after.status != MISSING else FAILED,
                           "; ".join(filter(None, [after.detail, outcome.detail])),
-                          action="backed up and replaced", present=after.present)
+                          action="repaired ownership" if before.ownership_repair else "backed up and replaced",
+                          present=after.present, operations=outcome.operations)
     if before.status in (UNSUPPORTED, MANUAL, DRIFT) or (
         before.status == FAILED and node.get("reapply_on_failed") is False and not blockers
     ):
@@ -212,7 +265,8 @@ def _apply_one(node: dict, adapter, reports: Dict[str, NodeReport],
             action = "already in place; verify manually"
         else:
             action = "none"
-        return NodeReport(node, before.status, before.detail, action=action, present=before.present)
+        return NodeReport(node, before.status, before.detail, action=action, present=before.present,
+                          operations=before.operations)
     if blockers:
         return NodeReport(
             node, BLOCKED, f"blocked by {', '.join(blockers)}", action="not attempted",
@@ -244,11 +298,13 @@ def _apply_one(node: dict, adapter, reports: Dict[str, NodeReport],
     if outcome.status not in (CONVERGED,):
         status = outcome.status if outcome.status in (DRIFT, MISSING, UNSUPPORTED) else FAILED
         action = "refused: review manually" if status == DRIFT else "attempted"
-        return NodeReport(node, status, outcome.detail, action=action)
-    after = _safe_probe(adapter, node)
+        return NodeReport(node, status, outcome.detail, action=action, operations=outcome.operations)
+    if "restart windows" in outcome.detail.lower():
+        return NodeReport(node, MISSING, outcome.detail, action="pending restart")
+    after = Result(CONVERGED, "verified by extfd") if outcome.verified else _safe_probe(adapter, node)
     if after.status in SATISFIED or (after.status == MANUAL and after.present):
         return NodeReport(node, after.status, after.detail,
-                          action=outcome.detail or "applied", present=after.present)
+                          action=outcome.detail or "applied", present=after.present, operations=outcome.operations)
     return NodeReport(
         node, after.status if after.status != MISSING else FAILED,
         f"applied, but verification still reports {after.status}: {after.detail}",

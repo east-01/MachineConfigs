@@ -12,7 +12,7 @@ ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 }
 case "$MODE" in apply|verify|replace) ;; *) echo "Unsupported consumer mode." >&2; exit 2 ;; esac
 if [ "$MODE" = replace ]; then
-  case "$KIND" in ssh-config|bash-profile-snippet|zsh-profile-snippet) ;; *) exit 2 ;; esac
+  [ "$KIND" = ssh-config ] || exit 2
 fi
 
 case "$KIND" in
@@ -55,11 +55,6 @@ case "$KIND" in
     [ "$#" -eq 11 ] || { echo "Invalid wireguard-endpoint-switch consumer arguments." >&2; exit 2; }
     shift 3
     exec /bin/bash "$ROOT/platforms/macos/consumers/wireguard-endpoint-switch.sh" "$MODE" "$CONFIG_ID" "$@"
-    ;;
-  bash-profile-snippet|zsh-profile-snippet)
-    [ "$#" -eq 4 ] || [ "$#" -eq 5 ] || exit 2
-    SOURCE="$4"; case "$SOURCE" in /*) ;; *) SOURCE="$ROOT/$SOURCE" ;; esac
-    exec /bin/bash "$ROOT/platforms/shared/consumers/profile-snippets.sh" "$MODE" "$KIND" "$3" "$SOURCE" "${5:-0}"
     ;;
   bash-profile-loader|zsh-profile-loader)
     [ "$(( ($# - 2) % 3 ))" -eq 0 ] || {

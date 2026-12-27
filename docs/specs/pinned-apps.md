@@ -55,7 +55,14 @@ configurations:
 | `aumid` | Windows | AppUserModelID, as listed by `Get-StartApps` |
 | `link` | Windows | Path of a `.lnk` shortcut; may start with an environment variable such as `%ALLUSERSPROFILE%` |
 
-The Windows values were read with `Get-StartApps` on Windows 11 build 26200. Confirm them on the VM. Chrome's ID belonged to one per-user installation, so it stays `null`.
+The Windows values were initially read with `Get-StartApps` on Windows 11
+build 26200. On 2026-12-27, build 26300, the laptop used a desktop ID
+for Steam, a packaged ID for Unity Hub and a versioned desktop ID for
+Creality Print 7.3. After updating these catalog entries, all 27 selected
+taskbar and Start entries resolved on the laptop. Other installations
+and future Creality releases may require different IDs. Confirm with
+`Get-StartApps` on the target before changing the catalog. No layout
+policy was applied during this check.
 
 ## Build-time rules
 

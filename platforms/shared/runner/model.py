@@ -45,6 +45,12 @@ class Result:
     # script (status MANUAL). Dependents may proceed; it never counts as
     # converged.
     present: bool = False
+    # Transient approval evidence is never serialized to the apply journal.
+    review: Optional[str] = None
+    verified: bool = False
+    replaceable: bool = True
+    operations: List[dict] = field(default_factory=list)
+    ownership_repair: bool = False
 
     def __post_init__(self) -> None:
         if self.status not in STATUSES:
@@ -63,6 +69,8 @@ class NodeReport:
     # Audit only: an interactive readiness check that was not tested in this
     # run. It neither holds back convergence nor blocks its dependents.
     waived: bool = False
+    manually_verified: bool = False
+    operations: List[dict] = field(default_factory=list)
 
     @property
     def id(self) -> str:
@@ -85,6 +93,8 @@ class NodeReport:
             "observed": self.observed,
             "present": self.present,
             "waived": self.waived,
+            **({"manually_verified": True} if self.manually_verified else {}),
+            **({"extfd": self.operations} if self.operations else {}),
             "selected_via": list(self.node.get("selected_via", [])),
             "depends_on": list(self.node.get("depends_on", [])),
         }

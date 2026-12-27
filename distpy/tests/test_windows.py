@@ -21,8 +21,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "platforms" / "shar
 
 import build  # noqa: E402
 from build import ROOT  # noqa: E402
-from runner import engine, process  # noqa: E402
-from runner.model import CONVERGED, FAILED, MISSING, SKIPPED, Result  # noqa: E402
+from runner import engine, process, state  # noqa: E402
+from runner.model import BLOCKED, CONVERGED, DRIFT, FAILED, MANUAL, MISSING, SKIPPED, Result  # noqa: E402
 from runner.onepassword import WINDOWS_SESSION_LINE  # noqa: E402
 from runner.providers import (  # noqa: E402
     ChocolateyProvider, WingetProvider, apply_application, probe_application, program_files,
@@ -40,9 +40,9 @@ def winvm_plan():
 FIXTURE_PROFILES = Path(__file__).resolve().parent / "fixtures" / "profiles"
 
 
-def profile_plan(name, **changes):
+def profile_plan(name, *, fixture=False, **changes):
     path = ROOT / "profiles" / f"{name}.json"
-    if not path.is_file():
+    if fixture or not path.is_file():
         path = FIXTURE_PROFILES / f"{name}.json"
     profile = json.loads(path.read_text(encoding="utf-8"))
     profile.update(changes)
@@ -53,6 +53,13 @@ def profile_plan(name, **changes):
 
 
 class PlanTests(unittest.TestCase):
+    def test_laptop_pins_use_observed_desktop_and_packaged_start_ids(self):
+        pins = next(n["args"] for n in profile_plan("laptop")["nodes"] if n["id"] == "desktop.pinned-apps")
+        self.assertIn(r"taskbar:package.steam=aumid@{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}\Steam\Steam.exe", pins)
+        self.assertIn("start_menu:package.unity-hub=aumid@UnityTechnologies.UnityHub_2vrhnee42bhxm!UnityHub", pins)
+        self.assertIn(r"start_menu:package.creality-print=aumid@{6D809377-6AF0-444B-8957-A3773F02200E}"
+                      r"\Creality\Creality Print 7.3\CrealityPrint.exe", pins)
+
     def test_terminal_baseline(self):
         for name in ("laptop", "desktop", "mini", "winvm"):
             with self.subTest(name=name):
@@ -69,7 +76,7 @@ class PlanTests(unittest.TestCase):
                 build.validate_configuration_spec("windows", "package.example", {**spec, **changes})
 
     def test_mini_installs_its_tested_features_and_only_what_they_need(self):
-        nodes = profile_plan("mini")["nodes"]
+        nodes = profile_plan("mini", fixture=True)["nodes"]
         self.assertEqual({n["id"] for n in nodes}, {
             "package.onepassword", "package.onepassword-cli", "onepassword.session",
             "windows.powershell-execution-policy", "windows.clear-apps", "shell.powershell-loader",
@@ -95,7 +102,7 @@ class PlanTests(unittest.TestCase):
 
     def test_remote_shutdown_settings_are_validated(self):
         def args(**settings):
-            plan = profile_plan("mini", configuration_settings={"power.remote-shutdown": settings})
+            plan = profile_plan("mini", fixture=True, configuration_settings={"power.remote-shutdown": settings})
             return next(n["args"] for n in plan["nodes"] if n["id"] == "power.remote-shutdown")
         self.assertEqual(args(allowed_from=["10.13.0.10", "10.13.0.12", "fd00::/8"])[1], "10.13.0.10,10.13.0.12,fd00::/8")
         for settings in ({"allowed_from": []}, {"allowed_from": ["10.13.0.1/24"]}, {"allowed_from": ["10"]},
@@ -124,13 +131,34 @@ class PlanTests(unittest.TestCase):
     def test_every_winvm_app_has_a_check_the_runner_accepts(self):
         # A cataloged command outside the allowlist silently means "verify manually".
         unchecked = [node["name"] for node in winvm_plan()["nodes"] if node["kind"] == "package"
-                     and not program_files(node.get("verify")) and not verification_argv(node.get("verify"))[0]]
+                     and not program_files(node.get("verify")) and not verification_argv(node.get("verify"))[0]
+                     and not node.get("verify", {}).get("appx_family")]
         # Checked by hand, each for a reason: Unity Hub (winget reported it installed with no
         # files on winvm, 2026-12-16); Store/MSIX apps, whose files users can't list
         # (Spotify, ChatGPT Classic, Claude, Minecraft Launcher); a manual download (Wizard101).
-        self.assertLessEqual(set(unchecked), {
-            "package.wsl-ubuntu", "package.unity-hub", "package.spotify", "package.chatgpt-classic",
+        # The catalog also leaves these runtime locations for manual review.
+        self.assertEqual(set(unchecked), {
+            "package.opencode", "package.paintdotnet", "package.audacity",
+            "package.unity-hub", "package.spotify", "package.chatgpt-classic",
             "package.minecraft-launcher", "package.wizard101"})
+
+    def test_native_distribution_and_store_family_validation(self):
+        for spec in (dict(kind="wsl-distribution", distribution="Ubuntu"),
+                     dict(kind="wsl-distribution", distribution="--help", requires=["windows.wsl"]),
+                     dict(kind="wsl-distribution", distribution=123, requires=["windows.wsl"]),
+                     dict(kind="wsl-distribution", distribution="Ubuntu", make_default="false", requires=["windows.wsl"]),
+                     dict(kind="package", provider="manual", url="https://example.org/",
+                          verify={"appx_family": "Bad_*", "note": "fixture"})):
+            with self.subTest(spec=spec), self.assertRaises(ValueError):
+                build.validate_configuration_spec("windows", "example", spec)
+
+    def test_only_one_default_wsl_distribution(self):
+        definitions = {"windows.wsl": {"windows": {"kind": "wsl"}}}
+        for name in ("First", "Second"):
+            definitions[name] = {"windows": dict(kind="wsl-distribution", distribution=name,
+                                                  requires=["windows.wsl"], make_default=True)}
+        with self.assertRaisesRegex(ValueError, "Only one WSL"):
+            build.build_execution_plan("test", "windows", list(definitions), definitions)
 
     def test_apps_bring_the_configurations_they_need(self):
         profile = {"identity": {"operating_system": "windows"}, "configuration_includes": ["package.docker-desktop"]}
@@ -157,7 +185,12 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(set(config_ids), {"package.a", "package.b", "test.c"})
 
     def test_clear_apps_has_no_prerequisites(self):
-        node = next(n for n in profile_plan("desktop")["nodes"] if n.get("kind") == "clear-apps")
+        # Exercise catalog defaults independently of the live desktop removal list.
+        profile = {"identity": {"operating_system": "windows"},
+                   "configuration_includes": ["windows.clear-apps", "package.git"]}
+        ids, defs = build.resolve_machine_selections(profile)
+        plan = build.build_execution_plan("test", "windows", ids, defs)
+        node = next(n for n in plan["nodes"] if n.get("kind") == "clear-apps")
         self.assertEqual(node["depends_on"], [])
         self.assertEqual((node["interactive"], node["elevation"]), (True, "uac-per-operation"))
         settings = json.loads(node["args"][0])
@@ -210,6 +243,12 @@ class ProviderTests(unittest.TestCase):
                 self.assertEqual(provider.installed_version("winget", "Git.Git"), expected)
         provider = self.winget(lambda *a, **k: (0x8A150014, LIST_OUTPUT, ""))
         self.assertIsNone(provider.installed_version("winget", "Git.Git"))
+
+    def test_winget_source_error_is_not_an_uninstall(self):
+        node = dict(provider="winget-msstore", package="Test.Store")
+        for code, status in [(0x8A150014, MISSING), (1, FAILED), (0x8A150046, FAILED)]:
+            provider = self.winget(lambda *a, **k: (code, "", ""))
+            self.assertEqual(probe_application(node, [provider], "windows").status, status)
 
     def test_terminal_minimum(self):
         node = next(n for n in profile_plan("laptop")["nodes"] if n["id"] == "package.windows-terminal")
@@ -331,6 +370,101 @@ class AdapterTests(unittest.TestCase):
         spec.loader.exec_module(self.module)
         self.adapter = self.module.WindowsAdapter(ROOT)
 
+    def test_installed_package_with_manual_check_needs_no_approval(self):
+        node = dict(kind="package", elevation="uac-per-operation")
+        with patch.object(self.adapter, "probe", return_value=Result(MANUAL, present=True)) as probe:
+            self.assertFalse(self.adapter._needs_approval([node]))
+            probe.return_value = Result(MISSING)
+            self.assertTrue(self.adapter._needs_approval([node]))
+
+    def test_store_registration_only_and_cannot_be_checked_off_by_hand(self):
+        node = next(n for n in profile_plan("laptop")["nodes"] if n["id"] == "package.roblox")
+        self.assertFalse(state.manual_package(node))
+        for response, expected in [((0, "", ""), MANUAL), ((0, "Ready\r\n", ""), CONVERGED),
+                                   ((0, "Incomplete", ""), FAILED), ((1, "", "error"), FAILED)]:
+            with patch.object(process, "capture", return_value=response) as probe, \
+                    patch.object(self.adapter, "apply_package") as install:
+                item, = engine.apply([node], self.adapter)
+                self.assertEqual(item.status, expected, item.detail)
+                if expected == MANUAL:
+                    self.assertIn(node["url"], item.detail)
+                self.assertIn("Get-AppxPackage", probe.call_args.args[0][-1])
+                self.assertEqual(probe.call_args.kwargs["env"]["MCFG_APPX_FAMILY"], node["verify"]["appx_family"])
+                install.assert_not_called()
+
+    def test_wsl_distribution_installs_once_then_waits_for_user_creation(self):
+        node = next(n for n in profile_plan("laptop")["nodes"] if n["id"] == "package.wsl-ubuntu")
+        self.assertEqual((node["args"], node["depends_on"], node["stage"]), (["Ubuntu"], ["windows.wsl"], 3))
+        self.assertTrue(node["make_default"])
+        self.assertFalse(state.manual_package(node))
+        pending = dict(Version=2, RunOOBE=1, DefaultUid=0, IsDefault=True)
+        ready = dict(Version=2, RunOOBE=0, DefaultUid=1000, IsDefault=True)
+        registrations = [None, None, dict(pending, IsDefault=False), pending, pending, ready]
+        with patch.dict(os.environ, ProgramFiles="ProgramFiles"), patch.object(Path, "is_file", return_value=True), \
+                patch.object(self.adapter, "_wsl_registration", side_effect=registrations), \
+                patch.object(process, "capture", return_value=(0, "docker-desktop\r\nUbuntu\r\n", "")), \
+                patch.object(process, "interactive", return_value=0) as install:
+            for status in (MANUAL, MANUAL, CONVERGED):
+                item, = engine.apply([node], self.adapter, interactive=False)
+                self.assertEqual(item.status, status, item.detail)
+                if status == MANUAL:
+                    self.assertIn("wsl -d Ubuntu", item.detail)
+            self.assertEqual([call.args[0][1:] for call in install.call_args_list], [
+                ["--install", "Ubuntu", "--version", "2", "--no-launch"], ["--set-default", "Ubuntu"]])
+
+    def test_wsl_existing_distribution_default_is_checked_and_repaired_without_reinstall(self):
+        node = next(n for n in profile_plan("laptop")["nodes"] if n["id"] == "package.wsl-ubuntu")
+        registration = dict(Version=2, DefaultUid=1000, IsDefault=False)
+        with patch.dict(os.environ, ProgramFiles="ProgramFiles"), patch.object(Path, "is_file", return_value=True), \
+                patch.object(self.adapter, "_wsl_registration", return_value=registration), \
+                patch.object(process, "capture", return_value=(0, "Ubuntu\ndocker-desktop", "")), \
+                patch.object(process, "interactive") as change:
+            def set_default(argv, **kwargs):
+                self.assertEqual(argv[1:], ["--set-default", "Ubuntu"])
+                registration["IsDefault"] = True
+                return 0
+            change.side_effect = set_default
+            self.assertEqual(engine.audit([node], self.adapter)[0].status, MISSING)
+            self.assertEqual(engine.apply([dict(node, make_default=False)], self.adapter)[0].status, CONVERGED)
+            change.assert_not_called()
+            for _ in range(2):
+                self.assertEqual(engine.apply([node], self.adapter)[0].status, CONVERGED)
+            change.assert_called_once()
+
+    def test_wsl_default_change_requires_verified_success(self):
+        node = next(n for n in winvm_plan()["nodes"] if n["id"] == "package.wsl-ubuntu")
+        with patch.dict(os.environ, ProgramFiles="ProgramFiles"), patch.object(Path, "is_file", return_value=True), \
+                patch.object(self.adapter, "_wsl_registration", return_value=dict(Version=2, IsDefault=False)), \
+                patch.object(process, "capture", return_value=(0, "Ubuntu", "")), \
+                patch.object(process, "interactive", side_effect=[1, 0]):
+            for _ in range(2):
+                report, = engine.apply([node], self.adapter)
+                self.assertEqual(report.status, FAILED)
+                self.assertIn("default", report.detail)
+
+    def test_wsl_distribution_never_replaces_or_launches_a_conflicting_registration(self):
+        node = next(n for n in winvm_plan()["nodes"] if n["id"] == "package.wsl-ubuntu")
+        with patch.dict(os.environ, ProgramFiles="ProgramFiles"), patch.object(Path, "is_file", return_value=True), \
+                patch.object(self.adapter, "_wsl_registration", return_value={"Version": 1}), \
+                patch.object(process, "capture") as probe, patch.object(process, "interactive") as install:
+            for listing, status in [("Ubuntu-24.04\ndocker-desktop", FAILED), ("Ubuntu", DRIFT)]:
+                probe.return_value = (0, listing, "")
+                self.assertEqual(engine.apply([node], self.adapter)[0].status, status)
+                self.assertEqual(probe.call_args.args[0][1:], ["--list", "--quiet"])
+            install.assert_not_called()
+
+    def test_wsl_distribution_blocked_until_ready_and_rechecked_after_install(self):
+        nodes = [n for n in winvm_plan()["nodes"] if n["id"] in ("windows.wsl", "package.wsl-ubuntu")]
+        with patch.dict(os.environ, ProgramFiles="ProgramFiles"), patch.object(Path, "is_file", return_value=True), \
+                patch.object(self.adapter, "_wsl_registration", return_value=None), \
+                patch.object(process, "consumer_probe", return_value=Result(MISSING, "restart Windows")), \
+                patch.object(process, "interactive", return_value=0) as install:
+            self.assertEqual(engine.apply(nodes, self.adapter, interactive=False)[-1].status, BLOCKED)
+            install.assert_not_called()
+            self.assertEqual(engine.apply(nodes[1:], self.adapter)[0].status, FAILED)
+            install.return_value = 1
+            self.assertEqual(engine.apply(nodes[1:], self.adapter)[0].status, FAILED)
+
     def test_explorer_pins_wait_for_the_share_they_pin(self):
         node = next(n for n in profile_plan("winvm")["nodes"] if n["id"] == "desktop.explorer-pins")
         self.assertEqual(node["depends_on"], ["smb.storage"])
@@ -343,9 +477,8 @@ class AdapterTests(unittest.TestCase):
         node = next(n for n in profile_plan("winvm")["nodes"] if n["id"] == "unison.profiles")
         self.assertEqual(node["args"], ["external/documents/UnisonProfiles"])
         self.assertTrue(node["replace_on_drift"])
-        argv = self.adapter._argv("apply", node)
-        self.assertTrue(argv[argv.index("-File") + 1].endswith("unison-profiles.ps1"))
-        self.assertEqual(Path(argv[argv.index("-Source") + 1]), ROOT / "external" / "documents" / "UnisonProfiles")
+        self.assertTrue(self.adapter.uses_resource(node))
+        self.assertEqual(node["runtime_source"], r"Z:\Documents\UnisonProfiles")
 
     def test_wallpaper_bundles_only_the_named_image(self):
         node = next(n for n in profile_plan("winvm")["nodes"] if n["id"] == "desktop.wallpaper")
@@ -382,14 +515,13 @@ class AdapterTests(unittest.TestCase):
             with self.subTest(folders=folders), self.assertRaisesRegex(ValueError, message):
                 profile_plan("winvm", configuration_settings=settings)
 
-    def test_setup_launcher_is_baseline_and_names_the_profile(self):
+    def test_command_and_login_hook_replace_desktop_launcher(self):
         for name in ("winvm", "desktop"):
             with self.subTest(profile=name):
-                node = next(n for n in profile_plan(name)["nodes"] if n["id"] == "desktop.setup-launcher")
-                self.assertEqual((node["args"], node["depends_on"]), ([name], []))
-                argv = self.adapter._argv("apply", node)
-                self.assertTrue(argv[argv.index("-File") + 1].endswith("setup-launcher.ps1"))
-                self.assertEqual(argv[-2:], ["-ProfileId", name])
+                nodes = {n["id"]: n for n in profile_plan(name)["nodes"]}
+                self.assertNotIn("desktop.setup-launcher", nodes)
+                self.assertEqual(nodes["mcfg.auto-resume"]["stage"], 1)
+                self.assertEqual(nodes["mcfg.command"]["args"][1], "mcfg")
 
     def test_clear_apps_runs_the_onedrive_consumer(self):
         node = next(n for n in winvm_plan()["nodes"] if n.get("kind") == "clear-apps")
@@ -404,7 +536,10 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(argv[-4:], ["-Mode", "verify", "-ConfigId", "windows.disable-settings-sync"])
 
     def test_ssh_identity_generate_dispatch_preserves_profile_comment(self):
-        node = next(n for n in profile_plan("winvm")["nodes"] if n["id"] == "ssh.identity")
+        settings = json.loads((ROOT / "profiles/winvm.json").read_text())["configuration_settings"]
+        settings["ssh.identity"]["mode"] = "generate"
+        plan = profile_plan("winvm", configuration_settings=settings)
+        node = next(n for n in plan["nodes"] if n["id"] == "ssh.identity")
         argv = self.adapter._argv("apply", node)
         self.assertIsNotNone(argv)
         self.assertTrue(argv[argv.index("-File") + 1].endswith("ssh-identity.ps1"))
@@ -420,8 +555,7 @@ class AdapterTests(unittest.TestCase):
 
     def test_every_configuration_maps_to_parameters_its_script_declares(self):
         for node in winvm_plan()["nodes"] + profile_plan("mini")["nodes"] + profile_plan("desktop-tabs")["nodes"]:
-            if node["kind"] not in self.module.CONSUMERS and node["kind"] not in {
-                    "powershell-profile-snippet", "powershell-profile-loader"}:
+            if node["kind"] not in self.module.CONSUMERS and node["kind"] != "powershell-profile-loader":
                 continue
             for mode in ("verify", "apply"):
                 argv = self.adapter._argv(mode, node)
@@ -434,12 +568,13 @@ class AdapterTests(unittest.TestCase):
                 self.assertEqual("-NonInteractive" not in argv,
                                  mode == "apply" and node["asks"], node["id"])
 
-    def test_only_direct_session_edges_receive_the_session(self):
+    def test_windows_session_stays_in_runner_even_for_direct_edges(self):
         self.adapter._op_env = {"OP_SESSION_x": "t"}
         for kind in ("unknown-kind", "ssh-authorized-keys", "package"):
             self.assertIsNone(self.adapter._consumer_env({"kind": kind}))
-            self.assertEqual(self.adapter._consumer_env(
-                {"kind": kind, "depends_on": ["onepassword.session"]})["OP_SESSION_x"], "t")
+            direct = {"kind": kind, "depends_on": ["onepassword.session"]}
+            self.assertIsNone(self.adapter._consumer_env(direct))
+            self.assertNotIn("OP_SESSION_x", self.adapter._run_env(direct))
             self.assertIsNone(self.adapter._consumer_env({"kind": kind, "depends_on": ["ssh.authorized_keys"]}))
 
     def test_signin_line_forms(self):
@@ -505,10 +640,8 @@ class AdapterTests(unittest.TestCase):
     def test_snippet_loader_and_replace_invocations(self):
         snippet = {"kind": "powershell-profile-snippet", "name": "powershell.example",
                    "args": ["config/example.ps1", "10"]}
-        argv = self.adapter._argv("replace", snippet)
-        self.assertEqual(argv[argv.index("-Mode") + 1], "replace")
-        self.assertEqual(argv[argv.index("-ConfigId") + 1], "powershell.example")
-        self.assertEqual(argv[argv.index("-Source") + 1], str(ROOT / "config/example.ps1"))
+        self.assertTrue(self.adapter.uses_resource(snippet))
+        self.assertIsNone(self.adapter.replace(snippet))
         loader = {"kind": "powershell-profile-loader", "name": "shell.powershell-loader",
                   "members": [{"id": "powershell.example", "source": "config/example.ps1", "order": 10}]}
         argv = self.adapter._argv("verify", loader)
@@ -570,9 +703,7 @@ class ClearAppsTests(unittest.TestCase):
         node = next(n for n in profile_plan("winvm")["nodes"] if n["id"] == "windows.clear-apps")
         settings = json.loads(node["args"][0])
         listed = [f"{e['provider']}:{e['package']}" for e in settings["remove"]]
-        self.assertEqual(listed[:3], self.REMOVE)
-        # Installed by the first run, before the install record existed, then dropped.
-        self.assertIn("winget:SoftFever.OrcaSlicer", listed)
+        self.assertEqual(listed, [*self.REMOVE, "winget:Graphviz.Graphviz"])
         self.assertTrue(settings["remove_dropped_packages"])
         self.assertIn("chocolatey:rustdesk", settings["keep"])
 
@@ -611,6 +742,14 @@ class ClearAppsTests(unittest.TestCase):
         # Kept by the profile, protected, or never recorded: untouched.
         self.assertEqual(provider.removed, ["Old.App"])
         self.assertEqual({item["package"] for item in self.record.packages()}, {"Git.Git", "Microsoft.AppInstaller"})
+
+    def test_remapping_selected_apps_does_not_uninstall_legacy_packages(self):
+        provider = self.use("Canonical.Ubuntu.2404", "Roblox.Roblox")
+        self.record.add("winget", "Canonical.Ubuntu.2404", "package.wsl-ubuntu")
+        self.record.add("winget", "Roblox.Roblox", "package.roblox")
+        node = next(n for n in winvm_plan()["nodes"] if n["id"] == "windows.clear-apps")
+        self.assertEqual(self.adapter.apply(node).status, CONVERGED)
+        self.assertEqual(provider.removed, [])
 
     def test_nothing_asks_to_adopt_what_was_already_installed(self):
         provider = self.use("Git.Git")

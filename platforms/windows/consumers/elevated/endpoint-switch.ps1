@@ -4,9 +4,10 @@ $windows = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 # The installed script runs as SYSTEM, so nobody else may control where it lands.
 $installRoot = Join-Path $env:ProgramData 'WireGuardEndpointSwitch'
 Protect-Directory $installRoot
-Assert-AdminOnly @('Set-WireGuardEndpoint.ps1', 'Show-WireGuardEndpointStatus.ps1', 'Start-WireGuardEndpointNotifier.js' |
+Assert-AdminOnly @('Set-WireGuardEndpoint.ps1', 'Show-WireGuardEndpointStatus.ps1' |
         ForEach-Object { Join-Path $installRoot $_ })
 $settings = @{
+    LoginUserSid          = [string]$Request.Sid
     TunnelName            = [string]$Request.TunnelName
     EndpointHostname      = [string]$Request.EndpointHostname
     Port                  = [int]$Request.Port

@@ -1,0 +1,32 @@
+configurations:
+  mcfg.auto-resume:
+    windows:
+      kind: login-resume
+      requires: [mcfg.command]
+    macos:
+      kind: login-resume
+      requires: [mcfg.command]
+    linux:
+      kind: login-resume
+      requires: [mcfg.command, shell.bash-loader]
+      source: {type: repo-file, path: shared/mcfg-login.sh}
+      order: 1000
+  mcfg.command:
+    windows:
+      kind: bin-script
+      command: mcfg
+      interpreter: python
+      source: {type: repo-file, path: shared/mcfg.py}
+      requires: [path.machineconfigs-bin]
+    macos:
+      kind: bin-script
+      command: mcfg
+      interpreter: python
+      source: {type: repo-file, path: shared/mcfg.py}
+      requires: [path.machineconfigs-bin]
+    linux:
+      kind: bin-script
+      command: mcfg
+      interpreter: python
+      source: {type: repo-file, path: shared/mcfg.py}
+      requires: [path.machineconfigs-bin]

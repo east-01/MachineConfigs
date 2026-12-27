@@ -51,7 +51,7 @@ if (-not $known) { Stop-Consumer 4 'Unresolved: Windows lists no Start apps in t
 $absent = @($pins | Where-Object {
         if ($_.Type -eq 'link') { -not (Test-Path -LiteralPath ([Environment]::ExpandEnvironmentVariables($_.Value))) }
         else { $_.Value -notin $known } } | ForEach-Object App | Select-Object -Unique)
-if ($absent) { Stop-Consumer 4 "Unresolved: not found in this user's Start apps: $($absent -join ', '). Install them, or correct catalog/launch-targets.yaml." }
+if ($absent) { Stop-Consumer 4 "Unresolved: launch targets missing from this user's Start apps: $($absent -join ', '). Compare Get-StartApps with the Windows launch entries under catalog/configs/." }
 
 # Keep a copy of the current taskbar pin files if they are available. Start
 # layout export is intentionally not required; it fails in noninteractive SSH

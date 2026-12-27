@@ -51,8 +51,9 @@ prune operation is scheduled.
 | `serverbackups.timers` | Reconcile the existing personal timer set on Golth. |
 | `serverbackups.*-timers` | Reconcile the host's intended backup, check, full-check, and retention-plan timers using standard systemd unit state, after credentials, policy, directories, runner, units, and metrics drop-ins. |
 
-All nodes are audit/dry-run capable through read-only probes. Privileged
-mutations elevate only the individual consumer operation. Credential audit
+Dry-run only renders the plan. Audit uses read-only probes. The
+[approved Linux release](extfd.md#linux-approval) supplies privileged code
+and payloads. Mutations elevate only the individual consumer operation. Credential audit
 checks directory/file metadata and readability without reading or printing
 secret contents.
 
@@ -63,8 +64,10 @@ with text fields `private_key` and `known_hosts`. The known-hosts entry must be
 verified against an out-of-band fingerprint before import. The private key must
 not require an interactive passphrase. The consumer creates
 `/etc/serverbackups/router` root:root `0700` and files `id_ed25519` and
-`known_hosts` root:root `0600`. Existing files with different contents are
-refused rather than silently replaced. The profile defaults the router address
+`known_hosts` root:root `0600`. Before the confidential extfd write, the
+consumer checks field uniqueness, key armor, base64 and host-line structure.
+These checks cannot confirm the host fingerprint or prove the key works
+unattended. Existing files with different contents are refused. The profile defaults the router address
 to `192.168.8.1`; confirm it before activation.
 
 The repository items `ResticGolth` and `ResticTalos` each need the importer's
@@ -93,7 +96,10 @@ Persistent operation state remains `/var/lib/serverbackups/state` root:root
 the lock directory is provisioned at `/run/lock/serverbackups` (the standard
 runtime location corresponding to the runner's `/var/lock/serverbackups`
 path). Collection directories are root:root `0700`. The metrics collector is
-created root:root `0755` if absent; existing ownership and mode are preserved.
+created root:root `0755` if absent; existing trusted ownership and mode are preserved.
+extfd refuses foreign-owned or group/other-writable system paths and ancestors.
+Inspect the collector and `/run/lock` beforehand. Unsupported permissions
+need administrator review and leave dependent timers blocked.
 
 ## Operational health boundary
 

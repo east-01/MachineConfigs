@@ -7,10 +7,18 @@ param(
     [switch]$DryRun,
     [switch]$Audit,
     [switch]$Apply,
+    [switch]$VerifyManual,
+    [switch]$Full,
+    [switch]$Status,
+    [switch]$Resume,
+    [switch]$Cancel,
+    [switch]$Automatic,
     [switch]$Export,
     [switch]$List,
     [string[]]$Only = @(),
     [switch]$Json,
+    # Reserve -v explicitly: otherwise it also matches -Verify and -VerifyManual.
+    [Alias('v')][switch]$ShowUnmanaged,
     [switch]$NonInteractive,
 
     # Removed modes; kept only so they fail with a pointer to the replacement.
@@ -59,18 +67,19 @@ $expectedHostname = [string]$machineProfile.identity.hostname
 if (-not $Export -and $expectedHostname -and $env:COMPUTERNAME -ne $expectedHostname) {
     throw "Profile expects hostname '$expectedHostname'; detected '$env:COMPUTERNAME'."
 }
-if ($Export) {
-    Write-Output "Detected Windows ($actualArch); architecture validated. Hostname check skipped for export."
-} else {
-    Write-Output "Detected Windows ($actualArch); profile identity validated."
+if (-not $Json) {
+    if ($Export) {
+        Write-Output "Detected Windows ($actualArch); architecture validated. Hostname check skipped for export."
+    } else {
+        Write-Output "Detected Windows ($actualArch); profile identity validated."
+    }
 }
 if ($Verify) { throw '-Verify was removed; use -Audit instead.' }
 if ($ApplyConfigurations) { throw '-ApplyConfigurations was removed; use -Apply instead.' }
-if ($Bootstrap) {
-    if ($DryRun -or $Audit -or $Apply -or $Export -or $List) {
-        throw 'Use -Bootstrap by itself.'
-    }
-}
+$modeCount = @($DryRun, $Audit, $Apply, $VerifyManual, $Export, $List, $Status, $Resume, $Cancel, $Bootstrap | Where-Object { $_ }).Count
+if ($modeCount -ne 1) { throw 'Select exactly one of -DryRun, -Audit, -Apply, -VerifyManual, -Export, -List, -Status, -Resume, -Cancel, or -Bootstrap.' }
+if ($Full -and -not $Apply) { throw '-Full requires -Apply.' }
+if ($Automatic -and -not $Resume) { throw '-Automatic requires -Resume.' }
 
 # The shared runner needs Python 3.9+. Keep this preflight native PowerShell so
 # it can install the runner's prerequisite before Python is available.
@@ -106,7 +115,7 @@ function Refresh-ProcessPath {
 $python = Find-Python
 if (-not $python) {
     # Export never changes the machine either.
-    if ($DryRun -or $Audit -or $Export) {
+    if (-not ($Bootstrap -or $Apply)) {
         Write-Output 'Python 3.9 or newer is required and was not found; this mode changes nothing, so it will not install it.'
         Write-Output 'Install it with: winget install --id Python.Python.3.13 --exact --source winget'
         exit 3
@@ -134,13 +143,9 @@ if (-not $python) {
         exit 3
     }
 }
-Write-Output 'Bootstrap checks passed.'
+if (-not $Json) { Write-Output 'Bootstrap checks passed.' }
 if ($Bootstrap) { exit 0 }
 
-$modeCount = @($DryRun, $Audit, $Apply, $Export, $List | Where-Object { $_ }).Count
-if ($modeCount -ne 1) {
-    throw 'Select exactly one of -DryRun, -Audit, -Apply, -Export, or -List.'
-}
 $runnerArgs = @(
     '-I', (Join-Path $PSScriptRoot 'platforms\shared\configure.py'),
     '--root', $PSScriptRoot, '--platform', 'windows', '--profile', $Profile
@@ -148,11 +153,18 @@ $runnerArgs = @(
 if ($DryRun) { $runnerArgs += '--dry-run' }
 elseif ($Audit) { $runnerArgs += '--audit' }
 elseif ($Apply) { $runnerArgs += '--apply' }
+elseif ($VerifyManual) { $runnerArgs += '--verify-manual' }
+elseif ($Resume) { $runnerArgs += '--resume' }
+elseif ($Status) { $runnerArgs += '--status' }
+elseif ($Cancel) { $runnerArgs += '--cancel' }
 elseif ($Export) { $runnerArgs += '--export' }
 else { $runnerArgs += '--list' }
 # `powershell -File` passes a,b as one string.
 foreach ($item in ($Only -split ',' | Where-Object { $_ })) { $runnerArgs += @('--only', $item) }
 if ($Json) { $runnerArgs += '--json' }
+if ($ShowUnmanaged -or $PSBoundParameters['Verbose']) { $runnerArgs += '--verbose' }
+if ($Full) { $runnerArgs += '--full' }
+if ($Automatic) { $runnerArgs += '--automatic' }
 if ($NonInteractive) { $runnerArgs += '--non-interactive' }
 $pythonExe = $python[0]
 $pythonPrefix = @($python | Select-Object -Skip 1)

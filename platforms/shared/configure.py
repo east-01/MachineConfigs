@@ -11,6 +11,7 @@ if sys.version_info < (3, 9):
     sys.stderr.write("MachineConfigs requires Python 3.9 or newer.\n")
     raise SystemExit(2)
 
+sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from runner.cli import main  # noqa: E402

@@ -11,7 +11,7 @@
     "enrollment_binding": null
   },
   "configuration_groups": ["core", "dev", "remote-access", "wireguard"],
-  "configuration_includes": ["package.xcode", "bash.example", "desktop.pinned-apps", "smb.storage", "ssh.authorized_keys", "power.always-on", "ssh.config", "ssh.remote-login", "zsh.example"],
+  "configuration_includes": ["extfd.command", "mcfg.auto-resume", "package.xcode", "bash.example", "desktop.pinned-apps", "smb.storage", "ssh.authorized_keys", "power.always-on", "ssh.config", "ssh.remote-login", "zsh.example"],
   "configuration_excludes": ["package.wireguard"],
   "configuration_settings": {
     "desktop.pinned-apps": {

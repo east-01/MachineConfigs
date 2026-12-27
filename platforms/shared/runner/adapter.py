@@ -36,6 +36,8 @@ class Adapter:
     # -- probes (must be read-only) ------------------------------------------
     def probe(self, node: dict) -> Result:
         kind = node.get("kind")
+        if self.uses_resource(node):
+            return self.deploy_resource(node, False)
         if kind == "package":
             return self.probe_package(node)
         if kind == "os-app":
@@ -85,6 +87,8 @@ class Adapter:
     def apply(self, node: dict) -> Optional[Result]:
         """Converge a node. Return None when there is no automatic remediation."""
         kind = node.get("kind")
+        if self.uses_resource(node):
+            return self.deploy_resource(node, True)
         if kind == "package":
             return self.apply_package(node)
         if kind == "os-app":
@@ -101,6 +105,32 @@ class Adapter:
     def replace(self, node: dict) -> Optional[Result]:
         """Replace a managed file only after the engine obtains consent."""
         return None
+
+    def uses_resource(self, node: dict) -> bool:
+        """Only whole-object policies are delegated to the pinned engine."""
+        from .resources import scope
+        return scope(self.platform, node) is not None
+
+    def deploy_resource(self, node: dict, writing: bool, approval: Optional[str] = None) -> Result:
+        """Preflight user-owned Include blocks before deploying a complete fragment."""
+        from . import resources
+        if resources.scope(self.platform, node) == "system":
+            return self.system_resource(node, writing, approval)
+        hook = node["kind"] == "ssh-config"
+        if hook:
+            before = self.probe_configuration(node)
+            if before.status not in (CONVERGED, MISSING):
+                before.replaceable = False
+                return before
+        result = resources.user_operation(self.root, self.platform, node, writing, approval)
+        if not hook or result.status != CONVERGED:
+            return result
+        if writing and before.status == MISSING:
+            updated = self.apply_configuration(node)
+            if not updated or updated.status != CONVERGED:
+                return updated or Result(FAILED, "SSH Include installation failed")
+            before = self.probe_configuration(node)
+        return result if before.status == CONVERGED else before
 
     def apply_configuration(self, node: dict) -> Optional[Result]:
         return None
@@ -145,17 +175,3 @@ class Adapter:
     # -- helpers -------------------------------------------------------------
     def bundle_path(self, relative: str) -> str:
         return str(self.root / relative)
-
-    def script_argv(self, mode: str, node: dict) -> List[str]:
-        """Unix managed script/PATH consumers share the existing shell loaders."""
-        consumer = self.root / "platforms/shared/consumers"
-        if node["kind"] == "bin-script":
-            source, command, entry = node["args"]
-            return ["/bin/bash", str(consumer / "bin-script.sh"), mode,
-                    self.bundle_path(source), command, entry, self.platform]
-        args = []
-        for member in node["path_members"]:
-            # Use the generated filename rather than depending on loader IDs.
-            shell = member["source"].rsplit(".", 1)[-1]
-            args.extend([shell, self.bundle_path(member["source"])])
-        return ["/bin/bash", str(consumer / "path-item.sh"), mode, node["name"], *args]

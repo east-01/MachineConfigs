@@ -41,6 +41,8 @@ configurations:
   unison.profiles:
     windows:
       kind: unison-profiles
+      delivery: live
+      exclude: [__pycache__, '*.pyc', '*.sha256', backup, '*.log', 'ar[0-9a-f]*', 'fp[0-9a-f]*', 'lk[0-9a-f]*']
       source: {type: external-file, root: documents, path: UnisonProfiles}
       requires: [package.unison]
   # Before a reset: nothing spooled, and a recent last sync. --apply ignores it.
@@ -52,6 +54,7 @@ configurations:
   unison.settings:
     windows:
       kind: managed-file
+      delivery: live
       source: {type: external-file, root: machine-secrets, path: unison/default/config.ini}
       destination: '%APPDATA%\unisonw\config.ini'
       export: {unique: true}
@@ -69,6 +72,8 @@ configurations:
       kind: unison-hub-login
       requires: [package.unison]
   unison.wrapper:
+    common:
+      delivery: live
     windows:
       kind: bin-script
       command: unisonw

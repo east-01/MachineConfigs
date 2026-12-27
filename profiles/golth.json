@@ -2,6 +2,9 @@
   "schema_version": 2,
   "id": "golth",
   "partial_profile": true,
+  "configuration_settings": {
+    "agents.configs": {"runtime_source": "/srv/storage/Documents/AgentConfigs"}
+  },
   "identity": {
     "hostname": "golth",
     "architecture": "x64",
@@ -9,6 +12,7 @@
     "enrollment_binding": null
   },
   "configuration_includes": [
+    "agents.configs",
     "package.python3",
     "package.openssh-client",
     "package.restic",

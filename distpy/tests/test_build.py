@@ -165,7 +165,7 @@ class SelectionTests(unittest.TestCase):
             config_ids, _ = resolve_machine_selections(profile)
             with self.subTest(profile=name):
                 for config_id in ("windows.powershell-execution-policy", "windows.clear-apps",
-                                  "windows.disable-settings-sync", "desktop.setup-launcher"):
+                                  "windows.disable-settings-sync", "mcfg.command", "mcfg.auto-resume"):
                     self.assertIn(config_id, config_ids)
 
     def test_mack_execution_plan_orders_the_mixed_pool(self):
@@ -296,7 +296,7 @@ class SelectionTests(unittest.TestCase):
                 config_sources,
             )
             plan = json.loads((payload / "execution-plan.json").read_text(encoding="utf-8"))
-            self.assertEqual(plan, mack_plan())
+            self.assertEqual(plan, dict(mack_plan(), extfd_version="0.2.1", complete_selection=True))
             self.assertFalse((payload / "apply-configurations.sh").exists())
             self.assertFalse((payload / "application-plan.json").exists())
             self.assertTrue((payload / "platforms/shared/configure.py").is_file())
@@ -413,11 +413,33 @@ class SelectionTests(unittest.TestCase):
         configurations, _ = load_configuration_catalogs()
         self.assertNotIn("verify", configurations["package.audacity"]["windows"])
 
-    def test_opencode_and_roblox_are_manual_verification_on_windows(self):
+    def test_opencode_desktop_is_manual_and_roblox_checks_the_current_store_app(self):
         configurations, _ = load_configuration_catalogs()
-        for config_id in ("package.opencode", "package.roblox"):
-            with self.subTest(config_id=config_id):
-                self.assertNotIn("verify", configurations[config_id]["windows"])
+        self.assertNotIn("verify", configurations["package.opencode"]["windows"])
+        roblox = configurations["package.roblox"]["windows"]
+        self.assertEqual(roblox["provider"], "manual")
+        self.assertEqual(roblox["url"], "https://apps.microsoft.com/detail/9pmf91n3lz3m")
+        self.assertEqual(roblox["verify"]["appx_family"], "ROBLOXCorporation.RobloxGDK_55nm5eh3cm0pr")
+
+    def test_opencode_cli_is_verified_on_all_workstations_and_absent_from_servers(self):
+        for name in ("desktop", "laptop", "mini", "winvm", "mack", "golth", "talos"):
+            with self.subTest(profile=name):
+                profile = json.loads((ROOT / "profiles" / f"{name}.json").read_text(encoding="utf-8"))
+                platform = profile["identity"]["operating_system"]
+                plan = build_execution_plan(name, platform, *resolve_machine_selections_with_sources(profile))
+                nodes = {n["id"]: n for n in plan["nodes"]}
+                if name in ("golth", "talos"):
+                    self.assertNotIn("package.opencode-cli", nodes)
+                    continue
+                cli = nodes["package.opencode-cli"]
+                self.assertIn("dev", cli["selected_via"])
+                self.assertEqual(runner_providers.verification_argv(cli["verify"])[0], ["opencode", "--version"])
+                if platform == "windows":
+                    self.assertEqual((cli["provider"], cli["package"]), ("winget", "Anomaly.OpenCode"))
+                    self.assertFalse(cli.get("elevated_install"))
+                    self.assertEqual(nodes["package.opencode"]["package"], "Anomaly.OpenCode.Desktop")
+                else:
+                    self.assertEqual((cli["provider"], cli["package"]), ("homebrew-formula", "opencode"))
 
     def test_windows_workstations_select_paintdotnet(self):
         for name in ("laptop", "mini", "desktop", "winvm"):

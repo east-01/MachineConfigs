@@ -6,11 +6,8 @@ param(
 
     [AllowEmptyCollection()]
     [object[]]$Snippets = @(),
-    [ValidateSet('powershell-profile-snippet', 'powershell-profile-loader')]
-    [string]$Kind = 'powershell-profile-loader',
-    [string]$ConfigId,
-    [string]$Source,
-    [int]$Order = 0
+    [ValidateSet('powershell-profile-loader')]
+    [string]$Kind = 'powershell-profile-loader'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -159,13 +156,6 @@ foreach ($snippet in $Snippets) {
 }
 
 Assert-SafeDirectory $managedRoot
-if ($Kind -eq 'powershell-profile-snippet') {
-    if ($ConfigId -notmatch '^[A-Za-z0-9_.-]+$' -or $ConfigId -in '.', '..') { Stop-Consumer 2 'Invalid snippet ID.' }
-    if (-not (Test-Path -LiteralPath $Source -PathType Leaf)) { Stop-Consumer 4 'Missing: bundled snippet source.' }
-    if ($Mode -eq 'dry-run') { exit 0 }
-    Set-ManagedFile $Mode (Join-Path $snippetRoot "$ConfigId.snippet.ps1") ([IO.File]::ReadAllBytes($Source))
-    exit 0
-}
 
 Assert-SafeFile $loader
 Assert-SafeFile $profilePath

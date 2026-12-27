@@ -45,9 +45,10 @@ folder existence. Other profiles build on unlisted machines.
 Review lists external files and SHA-256 before consent. The manifest adds
 `build_machine` and `external_sources`: root name, Git revision and
 `clean` / `dirty` state, or `not-a-git-checkout`, plus bundled-file hashes.
-Absolute root paths are never recorded. `Z:\Prog\Scripts` is not a Git
-checkout; file hashes provide provenance. Targets need no source roots;
-rebuilding elsewhere needs that build machine's own mapping.
+The build-host mapping table stays on the builder. `Z:\Prog\Scripts` is not
+a Git checkout; file hashes provide provenance. Live mappings carry the
+target's absolute `runtime_source` in the plan. Bootstrap uses reviewed
+bundle bytes; subsequent updates require the target source.
 
 ## `path-item`
 
@@ -143,7 +144,14 @@ safe POSIX ledger path. On Windows `unison.settings` installs an exported
 copy and `-Export` saves it ([Export](export.md)); MachineConfigs never
 composes its content.
 
-**Unison profiles (operator decision, 2026-12-16):** on Windows, `unison.profiles` (kind `unison-profiles`) installs the operator's profiles. The builder copies the `documents` source root's `UnisonProfiles` folder (`Z:\Documents\UnisonProfiles` on Ethan-Desktop) into the bundle as `external/documents/UnisonProfiles`, and the consumer copies every file into `%USERPROFILE%\.unison`, keeping subfolders. They are managed files (`managed-file-updates.md`): a `<file>.sha256` record beside each, untouched copies refreshed from a newer bundle, edited copies DRIFT and replaced only with consent after a backup in `.unison\backup\`. Nothing else in `.unison` is changed or deleted: Unison's archives (`ar*`, `fp*`), logs and other profiles stay. Unison only reads `*.prf` as profiles, so the `.sha256` records don't disturb it; Unison's optional central backups (`backuplocation = central`) also default to `.unison\backup`, where the managed backups have timestamped names. The profiles are a snapshot from the build; rebuild after changing them. It is Windows-only, so profiles include it directly instead of through the cross-platform `unison` group.
+**Unison profiles:** Windows `unison.profiles` seeds `%USERPROFILE%\.unison`
+from `external/documents/UnisonProfiles`, then uses a live overlay from
+`Z:\Documents\UnisonProfiles` by default. Select it independently of the
+cross-platform `unison` group. The overlay excludes archives, locks, logs,
+legacy records and the backup folder. It never prunes unrelated files or
+changes the directory's existing ACL. [extfd](extfd.md) keeps the deployment
+baseline and backups outside `.unison`. The wrapper script and Windows
+settings are also live; the generated shim is a reviewed snapshot.
 The wrapper adds no Unison flags/defaults and leaves sync attached to the
 terminal. Both ends must be >= 2.52.0, not version-equal.
 

@@ -6,8 +6,9 @@ unison:
 
 # Every Windows installation.
 windows-base:
+  - extfd.command
   - package.windows-terminal
-  - desktop.setup-launcher
+  - mcfg.auto-resume
   - windows.clear-apps
   - windows.disable-settings-sync
   - windows.powershell-execution-policy

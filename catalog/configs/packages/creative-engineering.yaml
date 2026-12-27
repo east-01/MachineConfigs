@@ -53,8 +53,8 @@ configurations:
       provider: winget
       package: Creality.CrealityPrint
       elevated_install: true
-      # The Start menu ID includes the version; update it with a major release.
-      launch: aumid@{6D809377-6AF0-444B-8957-A3773F02200E}\Creality\Creality Print 7.1\CrealityPrint.exe
+      # Get-StartApps, Windows 11 build 26300, 2026-12-27. Includes major.minor.
+      launch: aumid@{6D809377-6AF0-444B-8957-A3773F02200E}\Creality\Creality Print 7.3\CrealityPrint.exe
       verify:
         files: ['%ProgramFiles%\Creality\Creality Print *\CrealityPrint.exe']
         note: Path seen on Ethan-Desktop, Windows 11 build 26200, on 2026-12-16.
@@ -93,7 +93,8 @@ configurations:
       provider: winget
       package: Unity.UnityHub
       elevated_install: true
-      launch: aumid@com.unity3d.unityhub
+      # Packaged Start entry observed on Windows 11 build 26300, 2026-12-27.
+      launch: aumid@UnityTechnologies.UnityHub_2vrhnee42bhxm!UnityHub
       # No automated check: on winvm (2026-12-16) winget reported it installed
       # while no Unity Hub.exe existed anywhere, so the result is verified by hand.
     macos: {kind: package, provider: manual, url: 'https://unity.com/download'}

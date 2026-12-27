@@ -23,7 +23,7 @@ from typing import Dict, List, Optional, Tuple
 from runner import installed, process
 from runner.adapter import Adapter
 from runner.installed import InstallRecord
-from runner.model import CONVERGED, FAILED, MISSING, SATISFIED, Result, status_for_exit_code
+from runner.model import CONVERGED, DRIFT, FAILED, MANUAL, MISSING, SATISFIED, Result, status_for_exit_code
 from runner.onepassword import WINDOWS_SESSION_LINE, OnePasswordSession
 from runner.providers import ChocolateyProvider, WingetProvider
 
@@ -40,6 +40,7 @@ def _sibling(name: str):
 
 helper_module = _sibling("helper")
 readiness = _sibling("readiness")
+secret_pipe = _sibling("secret_pipe")
 # An install that takes this long may be waiting for someone.
 LONG_INSTALL_SECONDS = 600
 # Without install_timeout_minutes in the plan, and for every uninstall.
@@ -65,7 +66,6 @@ CONSUMERS = {
         "Server", "Share", "Vault", "Item", "UsernameField", "PasswordField", "TunnelName", "DriveLetter")),
     "wireguard-client-tunnel": ("wireguard-client-tunnel.ps1", (
         "TunnelName", "EndpointHost", "EndpointPort", "AllowedIPs", "Keepalive", "Vault", "Item", "Field", "Restore")),
-    "managed-file": ("managed-file.ps1", ("Source", "Destination")),
     "remote-login": ("remote-login.ps1", ()),
     "power-settings": ("power-settings.ps1", ("Settings",)),
     "pinned-apps": ("pinned-apps.ps1", ("PinsBase64",)),
@@ -73,7 +73,6 @@ CONSUMERS = {
     "set-execution-policy": ("set-execution-policy.ps1", ()),
     "setup-launcher": ("setup-launcher.ps1", ("ProfileId",)),
     "explorer-pins": ("explorer-pins.ps1", ("FoldersBase64",)),
-    "unison-profiles": ("unison-profiles.ps1", ("Source",)),
     "desktop-wallpaper": ("desktop-wallpaper.ps1", ("Source", "Fit")),
     "wsl": ("wsl.ps1", ()),
     "remote-shutdown": ("remote-shutdown.ps1", ("Account", "AllowedFrom", "Vault", "Item", "Field")),
@@ -179,7 +178,10 @@ class WindowsAdapter(OnePasswordSession, Adapter):
             if node.get("refresh_on_apply"):
                 return True
             try:
-                if self.probe(node).status not in SATISFIED:
+                result = self.probe(node)
+                if node["kind"] == "package" and result.status == MANUAL and result.present:
+                    continue  # Already installed; a human check never needs UAC.
+                if result.status not in SATISFIED:
                     return True
             except Exception:  # an unknown state may need it
                 return True
@@ -207,9 +209,13 @@ class WindowsAdapter(OnePasswordSession, Adapter):
             process.set_attended(True)
             self._keep_awake(False)
 
+    def _consumer_env(self, node: dict) -> None:
+        """Windows consumers request fields. The CLI session stays in the runner."""
+        return None
+
     def _run_env(self, node: Optional[dict] = None) -> Dict[str, str]:
-        """What a changing consumer needs: its node, the helper, and any session."""
-        env = dict(self._consumer_env(node) or {}) if node else {}
+        """Tell a changing consumer its node and helper; reset inherited pipe selectors."""
+        env = {"MCFG_OP_REQUEST": "", "MCFG_OP_REPLY": ""}
         env["MCFG_NODE"] = node["id"] if node and "id" in node else self._node_id
         # Always set, so a value left in the operator's shell is never used.
         env["MCFG_HELPER"] = str(self.helper.session) if self.helper and self.helper.session else ""
@@ -234,6 +240,22 @@ class WindowsAdapter(OnePasswordSession, Adapter):
             os.environ["PATH"] = os.pathsep.join(current + added)
 
     def probe_package(self, node: dict) -> Result:
+        family = node.get("verify", {}).get("appx_family")
+        if family:
+            # Query this user's main packages only. Store games may have no WinGet entry.
+            code, stdout, stderr = process.capture([
+                self.powershell, "-NoProfile", "-NonInteractive", "-Command",
+                "$ErrorActionPreference = 'Stop'; Get-AppxPackage -PackageTypeFilter Main | "
+                "Where-Object { $_.PackageFamilyName -eq $env:MCFG_APPX_FAMILY } | "
+                "ForEach-Object { if ($_.Status -eq 'Ok' -and -not $_.IsPartiallyStaged) "
+                "{ 'Ready' } else { 'Incomplete' } }"], env={"MCFG_APPX_FAMILY": family}, timeout=45)
+            if code:
+                return Result(FAILED, f"cannot check Store registration for {family}: {process.last_line(stderr)}")
+            if stdout.strip() == "Ready":
+                return Result(CONVERGED, f"Store app registered for this user: {family}")
+            if stdout.strip():
+                return Result(FAILED, f"check the incomplete Store installation: {node['url']}")
+            return Result(MANUAL, f"Click Install in Microsoft Store: {node['url']}; run mcfg apply again to verify")
         self.refresh_path()
         return super().probe_package(node)
 
@@ -247,7 +269,7 @@ class WindowsAdapter(OnePasswordSession, Adapter):
     def _elevated_package(self, script: str, *args: str) -> Result:
         result = process.consumer_apply(self._script(script, *args, prompts=False), env=self._run_env())
         # "installed", not the generic "applied": that is what joins the install record.
-        return Result(CONVERGED, "installed") if result.status == CONVERGED else result
+        return Result(CONVERGED, "installed") if result.status == CONVERGED and result.detail == "applied" else result
 
     def apply_package(self, node: dict) -> Optional[Result]:
         started, done = time.monotonic(), threading.Event()
@@ -306,11 +328,13 @@ class WindowsAdapter(OnePasswordSession, Adapter):
                 pending.append((entry["provider"], entry["package"], "listed in remove"))
         if settings.get("remove_dropped_packages"):
             keep = {item.lower() for item in settings.get("keep", [])}
+            selected = set(settings.get("selected", []))
             listed = {installed.key(provider, package) for provider, package, _ in pending}
             for item in self.install_record.packages():
                 provider, package = item["provider"], item["package"]
                 name = installed.key(provider, package)
-                if name in keep or name in listed or self._protected(settings, provider, package):
+                if (item.get("config_id") in selected or name in keep or name in listed
+                        or self._protected(settings, provider, package)):
                     continue
                 if self._installed(provider, package):
                     pending.append((provider, package, "dropped from the profile"))
@@ -352,12 +376,14 @@ class WindowsAdapter(OnePasswordSession, Adapter):
         except (OSError, ValueError) as error:
             return Result(FAILED, str(error))
         removed, failed = [], []
+        restart = False
         for provider_name, package, _ in pending:
             provider = self._provider(provider_name)
             with process.time_limit(INSTALL_MINUTES * 60 + HELPER_MARGIN_SECONDS):
                 outcome = provider.uninstall(provider_name, package) if provider else Result(
                     FAILED, f"{provider_name} is not available")
             if outcome.status == CONVERGED:
+                restart |= "restart windows" in outcome.detail.lower()
                 removed.append(f"{provider_name}:{package}")
                 try:
                     self.install_record.discard(provider_name, package)
@@ -365,9 +391,10 @@ class WindowsAdapter(OnePasswordSession, Adapter):
                     failed.append(f"{provider_name}:{package} removed, but the record kept it: {error}")
             else:
                 failed.append(outcome.detail)
+        suffix = "; restart Windows to finish" if restart else ""
         if failed:
-            return Result(FAILED, "; ".join(failed))
-        return Result(CONVERGED, "removed " + ", ".join(removed) if removed else "nothing to remove")
+            return Result(FAILED, "; ".join(failed) + suffix)
+        return Result(CONVERGED, "removed " + ", ".join(removed) + suffix if removed else "nothing to remove")
 
     # -- configurations ---------------------------------------------------------
     def _script(self, name: str, *args: str, prompts: bool = True) -> List[str]:
@@ -385,22 +412,6 @@ class WindowsAdapter(OnePasswordSession, Adapter):
         kind, prompts = node.get("kind"), self._prompts(mode, node)
         if kind == "path-item":
             return self._script("path-item.ps1", "-Mode", mode, "-Directory", node["args"][0], prompts=False)
-        if kind == "bin-script":
-            source, command, entry = node["args"]
-            argv = self._script("bin-script.ps1", "-Mode", mode, "-Source", self.bundle_path(source),
-                                "-Command", command, prompts=False)
-            if entry:
-                argv.extend(["-Entry", entry])
-            return argv
-        if kind == "powershell-profile-snippet":
-            args = node.get("args", [])
-            if not args:
-                return None
-            argv = self._script("dispatch.ps1", "-Mode", mode, "-Kind", kind,
-                                "-ConfigId", node["name"], "-Source", str(self.root / args[0]), prompts=False)
-            if len(args) > 1:
-                argv.extend(["-Order", str(args[1])])
-            return argv
         if kind == "powershell-profile-loader":
             snippets = [
                 {"Id": member["id"], "Source": str(self.root / member["source"]), "Order": member["order"]}
@@ -412,10 +423,8 @@ class WindowsAdapter(OnePasswordSession, Adapter):
             return None
         script, names = CONSUMERS[kind]
         args = list(node.get("args", []))
-        if kind in {"ssh-config", "unison-profiles"}:
+        if kind == "ssh-config":
             args = [str(self.root / args[0])] if args else []
-        elif kind == "managed-file":
-            args = [self.bundle_path(args[0]), args[1]]
         elif kind == "wireguard-client-tunnel":
             # The exported record and key are optional.
             args = args[:8] + [self.bundle_path(args[8]) if len(args) > 8 else ""]
@@ -442,20 +451,139 @@ class WindowsAdapter(OnePasswordSession, Adapter):
         return argv
 
     def probe_configuration(self, node: dict) -> Result:
+        if node.get("kind") == "wsl-distribution":
+            return self._wsl_distribution(node, False)
+        if node.get("kind") == "login-resume":
+            return self._login_resume(False)
         if node.get("kind") == "clear-apps":
             return self.probe_clear_apps(node)
         argv = self._argv("verify", node)
-        return process.consumer_probe(argv, env=self._consumer_env(node)) if argv else super().probe_configuration(node)
+        return process.consumer_probe(argv) if argv else super().probe_configuration(node)
+
+    @staticmethod
+    def _wsl_registration(name):
+        """Read WSL's per-user registration without launching Linux or first-run setup."""
+        import winreg
+        try:
+            root = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Lxss")
+        except FileNotFoundError:
+            return None
+        with root:
+            try:
+                default_id = winreg.QueryValueEx(root, "DefaultDistribution")[0]
+            except FileNotFoundError:
+                default_id = ""
+            for index in range(winreg.QueryInfoKey(root)[0]):
+                distro_id = winreg.EnumKey(root, index)
+                with winreg.OpenKey(root, distro_id) as key:
+                    values = dict(winreg.EnumValue(key, i)[:2] for i in range(winreg.QueryInfoKey(key)[1]))
+                    if values.get("DistributionName", "").casefold() == name.casefold():
+                        values["IsDefault"] = distro_id.casefold() == default_id.casefold()
+                        return values
+        return None
+
+    def _wsl_distribution(self, node, apply):
+        name, = node["args"]
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name) or "windows.wsl" not in node["depends_on"]:
+            return Result(FAILED, "invalid WSL distribution or missing prerequisite")
+        # The System32 stub can offer to install WSL even during a probe.
+        program = Path(os.environ["ProgramFiles"]) / "WSL/wsl.exe"
+        if not program.is_file():
+            return Result(MISSING, "install windows.wsl first")
+        registration = self._wsl_registration(name)
+        env = {"WSL_UTF8": "1"}
+        if registration is None:
+            if not apply:
+                return Result(MISSING, f"WSL distribution {name} is not registered for this user")
+            with process.time_limit(INSTALL_MINUTES * 60):
+                code = process.interactive([str(program), "--install", name, "--version", "2", "--no-launch"], env=env)
+            if code:
+                return Result(FAILED, f"WSL could not install {name} (exit {code}); check wsl --list --online")
+            registration = self._wsl_registration(name)
+            if registration is None:
+                return Result(FAILED, f"WSL did not register {name} after installation")
+        code, stdout, stderr = process.capture([str(program), "--list", "--quiet"], env=env, timeout=30)
+        if code or name.casefold() not in {s.strip().casefold() for s in stdout.replace("\0", "").splitlines()}:
+            return Result(FAILED, f"WSL could not confirm the registration of {name}: "
+                                  f"{process.last_line(stderr) or 'check wsl --list --verbose'}")
+        if registration.get("Version") != 2:
+            return Result(DRIFT, f"{name} exists but is not a WSL 2 distribution; review it manually")
+        # Set the default before first launch, even when Linux account setup is pending.
+        if node.get("make_default") and not registration["IsDefault"]:
+            if not apply:
+                return Result(MISSING, f"{name} is registered but is not the default WSL distribution")
+            with process.time_limit(60):
+                code = process.interactive([str(program), "--set-default", name], env=env)
+            if code:
+                return Result(FAILED, f"WSL could not set {name} as the default distribution (exit {code})")
+            return Result(CONVERGED, f"set {name} as the default WSL distribution")
+        if apply:
+            # The engine probes again for the actual default and first-run status.
+            return Result(CONVERGED, f"registered {name} on WSL 2")
+        detail = f"{name} registered on WSL 2" + (" as the default distribution" if node.get("make_default") else "")
+        if registration.get("RunOOBE") or not registration.get("DefaultUid"):
+            return Result(MANUAL, f"{detail}. Run `wsl -d {name}` to finish Linux user setup, "
+                                  "then run mcfg apply again", present=True)
+        return Result(CONVERGED, f"{detail} with a default Linux user")
+
+    def _login_resume(self, apply):
+        """HKCU Run starts a silent check; only pending recovery opens a console."""
+        import winreg
+        pythonw = Path(sys.executable).with_name("pythonw.exe")
+        script = Path(os.environ["LOCALAPPDATA"]) / "MachineConfigs/Scripts/mcfg/mcfg.py"
+        if not pythonw.is_file() or not script.is_file():
+            return Result(MISSING, "Login recovery requires pythonw.exe and the installed mcfg command")
+        command = subprocess.list2cmdline([str(pythonw), "-I", str(script), "--login"])
+        if len(command) > 260:
+            return Result(FAILED, "Login recovery exceeds the Windows Run command length limit")
+        key = r"Software\Microsoft\Windows\CurrentVersion\Run"
+        name = "MachineConfigsResume"
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as run:
+                value, kind = winreg.QueryValueEx(run, name)
+        except FileNotFoundError:
+            if not apply:
+                return Result(MISSING, "Login recovery is not installed")
+            with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, key, 0, winreg.KEY_SET_VALUE) as run:
+                winreg.SetValueEx(run, name, 0, winreg.REG_SZ, command)
+        else:
+            if value != command or kind != winreg.REG_SZ:
+                return Result(DRIFT, "Existing MachineConfigsResume login entry differs; review it manually")
+        return Result(CONVERGED, "Current user's login recovery configured")
+
+    def _read_reference(self, reference):
+        op = shutil.which("op")
+        if op and self._attended:
+            code, text, _ = process.capture([op, "read", "--no-newline", reference],
+                                             env=self.op_env(), timeout=60)
+            if not code:
+                return text
+        return None
 
     def apply_configuration(self, node: dict) -> Optional[Result]:
+        if node.get("kind") == "wsl-distribution":
+            return self._wsl_distribution(node, True)
+        if node.get("kind") == "login-resume":
+            return self._login_resume(True)
         if node.get("kind") == "clear-apps":
             return self.apply_clear_apps(node)
         argv = self._argv("apply", node)
-        return process.consumer_apply(argv, env=self._run_env(node)) if argv else None
+        if not argv:
+            return None
+        env = self._run_env(node)
+        allowed = secret_pipe.references(node["kind"], node.get("args", []))
+        if allowed:
+            if not self._attended or "onepassword.session" not in node.get("depends_on", []):
+                return Result(MISSING, "1Password reads require the attended session")
+            return process.consumer_apply(argv, env=env,
+                                          channel=secret_pipe.channel(env, allowed, self._read_reference))
+        return process.consumer_apply(argv, env=env)
 
     def replace(self, node: dict) -> Optional[Result]:
+        if self.uses_resource(node):
+            return None  # No approval token: never replace an edited hook.
         argv = self._argv("replace", node)
-        return process.consumer_replace(argv, env=self._consumer_env(node)) if argv else None
+        return process.consumer_replace(argv) if argv else None
 
     def probe_os_app(self, node: dict) -> Result:
         launch = node.get("launch", "")

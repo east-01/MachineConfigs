@@ -2,11 +2,13 @@
 
 ## 1Password and SSH
 
+On Windows, the [runner](../specs/mcfg-runtime.md) requests the fields needed by each consumer in the same process that signs in. One desktop approval normally covers one account during the attended phase. App locking, expiration, switching accounts or starting another run can require approval again.
+
 | Configuration ID | Platform | Behavior and options |
 |---|---|---|
 | `onepassword.session` | macOS, Windows, Linux | Checks CLI authentication and supplies a session to dependent configurations. Sign in to the desktop app and enable CLI integration; over SSH, interactive apply prompts for address/email and asks for the Secret Key with hidden input when no CLI account is configured. The key is passed only to the `op account add` process; `op` handles the password prompt. |
 | `package.onepassword-cli` | Windows, macOS, Linux | Installs the CLI. Linux configures 1Password's fingerprint-verified APT signing key and repository, refreshes APT indexes, then installs only `1password-cli`; it does not upgrade other packages. |
-| `ssh.config` | macOS, Windows | Installs the managed alias fragment from `config/ssh/extended.conf`. Review or edit that payload before building. |
+| `ssh.config` | macOS, Windows | Installs the managed alias fragment from `config/ssh/extended.conf`. On Windows, interactive apply can offer a [one-time ownership repair](../specs/extfd.md#legacy-windows-ssh-owner) for an unchanged migrated fragment owned by Administrators. Declining leaves the file untouched. |
 | `ssh.known_hosts` | Windows | Trusts the server host keys in the 1Password item `ssh_known_hosts` (field `content`), appending only. A different key already trusted for a host is reported, never replaced. Joins automatically with `unison.unattended`. See [the spec](../specs/ssh-known-hosts.md). |
 | `ssh.identity` | Windows | Profile options: `mode` (`generate` or `existing`), `source_path` (keypair directory under `machine-secrets`), and `comment` (public-key label). Generate creates one local Ed25519 pair and shows its public key; existing installs the staged pair into `.ssh`. Existing destination keys are never overwritten. |
 | `ssh.agent` | Windows | Enables/starts the OpenSSH Authentication Agent (through the run's one UAC approval if required), then interactively loads the configured identity with `ssh-add`. A protected key prompts for its passphrase; it is not saved. |
@@ -29,5 +31,7 @@ The `wireguard` group selects the tunnel and endpoint switch. The `remote-access
 | `wireguard.endpoint-switch` | macOS, Windows | Switches between direct LAN and relay endpoints. Profile options: `lan_endpoint`, `relay_endpoint`, and `probe_address` (IPv4 addresses), `cooldown_seconds` (0–3600, default 20), and `verification_seconds` (1–120, default 12). **Catalog:** `tunnel`. Linux reports `UNSUPPORTED`. |
 | `wireguard.smb-path` | macOS, Windows | Checks that SMB is reachable through the tunnel. **Catalog:** `tunnel`, `target.host`, `target.tcp_port`, and `handshake_max_age_seconds` (default 180 on macOS). |
 | `smb.storage` | macOS, Windows | Mounts the storage share using 1Password credentials once the tunnel path is ready. **Catalog:** `server`, `share`, credential `source`, and Windows `drive_letter` (`D`–`Z`, default `Z`). |
+
+On Windows, `wireguard.endpoint-switch` also shows the latest status at sign-in and a tray notification after each verified switch. If Defender quarantined the old JavaScript launcher, leave it quarantined. Rebuild and deliver the Windows bundle, then run `mcfg apply -Only wireguard.endpoint-switch`. The login task starts the PowerShell notifier directly on your next sign-in. No Defender exclusion is needed.
 
 See [WireGuard setup](../specs/wireguard-endpoint-switching.md) and [Windows SMB setup](../specs/windows-target.md#smb-share).

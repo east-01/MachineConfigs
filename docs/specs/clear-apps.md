@@ -19,7 +19,7 @@ Profile settings (`configuration_settings`), both optional:
 }
 ```
 
-- `remove`: exact `provider:package` IDs, with provider `winget`, `winget-msstore` or `chocolatey`. Use the IDs the audit lists under "Unmanaged on this machine".
+- `remove`: exact `provider:package` IDs, with provider `winget`, `winget-msstore` or `chocolatey`. Use the IDs `mcfg audit -v` lists under "Unmanaged on this machine".
 - `remove_dropped_packages` (default `false`): also remove packages in the install record (below) that the profile no longer selects. This includes packages whose catalog entry was deleted.
 
 OneDrive is always removed: it isn't an option, because the PowerShell loader depends on it.
@@ -33,7 +33,7 @@ The builder refuses a profile when a `remove` entry:
 - is a package the same profile installs;
 - is a Chocolatey `<name>.install` or `<name>.portable` package whose `<name>` the profile selects (for example `rustdesk.install` behind `rustdesk`).
 
-The plan node carries the validated `remove` list, the flag, every `provider:package` the plan installs (`keep`) and the protected patterns.
+The plan node carries the validated `remove` list, the flag, every `provider:package` the plan installs (`keep`), the selected logical application IDs (`selected`) and the protected patterns. Dropped-package cleanup also preserves recorded packages whose logical ID is still selected. Changing how Roblox or Ubuntu is installed must not silently remove an earlier package or its data. Explicit removals still follow the checks above.
 
 Edge stays off the protected list, by operator decision, but isn't removed unless a profile lists it. Microsoft doesn't support removing it in most regions, and many apps use its WebView2 runtime.
 
@@ -51,6 +51,7 @@ Edge stays off the protected list, by operator decision, but isn't removed unles
 - Removing a package, or finding a recorded package already gone, takes it out.
 - An unreadable record stops `clear-apps` with FAILED; nothing is removed.
 - Only packages in the record are ever removed as dropped. Software that was already present, or that someone else installed, is never removed this way.
+- [Manual verification history](mcfg-runtime.md#manual-package-verification) can flag a dropped app for removal review. It never adds an app to the install record or authorizes removal.
 
 ### No adoption
 

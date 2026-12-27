@@ -9,6 +9,7 @@
     "enrollment_binding": null
   },
   "configuration_includes": [
+    "extfd.command",
     "package.python3",
     "package.restic",
     "serverbackups.state-directory",

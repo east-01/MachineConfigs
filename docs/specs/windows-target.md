@@ -28,7 +28,7 @@ Operator decisions (2026-12-10):
 | `wireguard.smb-path` | route, handshake, TCP 445 | tunnel service, route, TCP 445 |
 | `smb.storage` | Keychain + login agent | Credential Manager + persistent drive mapping |
 | `desktop.pinned-apps` | Dock | taskbar and Start layout policy |
-| `desktop.setup-launcher` | none | desktop launcher for `-Apply` (below) |
+| `mcfg.auto-resume` | `mcfg.command` | [Installed command and login recovery](mcfg-runtime.md) |
 | `desktop.explorer-pins` | none (Finder sidebar not managed) | File Explorer Quick access pins (below) |
 | `desktop.wallpaper` | none | desktop wallpaper (below) |
 | `filevault.unattended-boot` | advisory check | none: BitLocker with a TPM unlocks without a person |
@@ -62,7 +62,7 @@ The runner is never started as administrator for a local run. Consumers verify w
 - Exit codes are translated to a reason (licence not accepted, cancelled, restart needed). "Restart needed to finish" counts as installed, and the report says so.
 - Installers change `PATH` in the registry, which a running process doesn't see. The adapter re-reads it before each application probe, including the one that follows an install, so `git --version` works in the same run that installed Git.
 - A `chocolatey@` target makes the `chocolatey` application a prerequisite automatically (`PROVIDER_APPLICATIONS` in the builder). Chocolatey itself comes from winget (`Chocolatey.Chocolatey`, checked with `winget show` on 2026-12-10). RustDesk is not in winget, which is why Chocolatey is needed.
-- Apps are also checked by their program file on disk (see [How an application is checked](execution-pool-and-audit.md#how-an-application-is-checked)). Most paths were seen on the build PC, because vendors don't document them. `wsl-ubuntu` has no proven path and stays MANUAL.
+- Apps can also be checked by program file or Store registration (see [How an application is checked](execution-pool-and-audit.md#how-an-application-is-checked)). WSL distributions have their own registration check.
 - Unmanaged inventory comes from `winget export`, and is only reported.
 
 ## Consumers
@@ -82,7 +82,7 @@ All follow the shared exit-code contract.
 
 ### WireGuard endpoint switching
 
-The vendored scheduled tasks; see `wireguard-endpoint-switching.md`. By default Windows hides a SYSTEM task from users who are not elevated, so an unelevated verify would report an installed task as missing. The installer therefore lets users read the task (not change or run it). Verify reports a hidden task, left by an older installer, separately from an absent one.
+The [endpoint switch](wireguard-endpoint-switching.md#windows-implementation) runs as SYSTEM. By default Windows hides a SYSTEM task from users who are not elevated, so the installer grants users read access only. Verify reports a hidden task, left by an older installer, separately from an absent one. The companion login task runs the PowerShell tray notifier directly with the interactive user's limited rights. Apply migrates the recognized legacy Windows Script Host action without needing the old launcher.
 
 ### WireGuard path check
 
@@ -135,7 +135,7 @@ Configuration `desktop.wallpaper`, kind `desktop-wallpaper`; added 2026-12-16. T
 
 ### Setup launcher
 
-Configuration `desktop.setup-launcher`, kind `setup-launcher`, in `windows-base`; added 2026-12-16 at the operator's request. Several steps need a desktop session (pins, the SMB credential, 1Password, Store installs, some vendor installers), so after an SCP delivery and a first run over SSH the operator signs in and double-clicks a launcher to finish.
+Configuration `desktop.setup-launcher`, kind `setup-launcher`, is retained as a legacy opt-in. `windows-base` now installs [mcfg](mcfg-runtime.md). After a completed SSH run, sign in and run `mcfg apply` to finish work requiring a desktop session.
 
 - `setup-launcher.ps1` writes `Finish MachineConfigs setup.bat` (ASCII, CRLF) to the desktop folder named in the current user's User Shell Folders, so it follows a redirected Desktop, including the move under `OneDriveOld`. The plan gives it the profile ID. The launcher changes to `%USERPROFILE%`, runs `powershell -NoProfile -ExecutionPolicy RemoteSigned -File mcfg\configuremachine.ps1 -Profile <profile> -Apply`, and pauses so the report stays readable. If the bundle is missing, it says so.
 - **verify** (read-only) is CONVERGED when the file matches exactly and MISSING when it's absent or written for another profile or version. A file of that name without the launcher's marker line is DRIFT and is never replaced. If the desktop folder doesn't exist yet (the user has never signed in), the item is unresolved.
@@ -183,7 +183,7 @@ Configuration `windows.disable-settings-sync`, kind `disable-settings-sync`, is 
 
 ### WSL
 
-Configuration `windows.wsl`, kind `wsl`: WSL 2 itself, without a Linux distribution. Nobody selects it by hand. `docker-desktop` and `wsl-ubuntu` name it in `requires_configurations`, so it joins the profile with them, comes before them, and blocks them until it is ready.
+Configuration `windows.wsl`, kind `wsl`: WSL 2 itself, without a Linux distribution. `package.docker-desktop` and `package.wsl-ubuntu` name it in `requires`, so it joins the profile with them, comes before them, and blocks installation until it is ready.
 
 - **verify** (read-only, unelevated) needs all of:
   - `%ProgramFiles%\WSL\wsl.exe` exists
@@ -198,6 +198,12 @@ Configuration `windows.wsl`, kind `wsl`: WSL 2 itself, without a Linux distribut
 - **Limit:** the check doesn't start Linux, because verification must not start anything. A converged item means that WSL is installed and active. Opening Ubuntu or Docker once is the real proof.
 - **Manual:** Ubuntu's first start asks for a Linux user name and password. Docker asks to accept its terms.
 - **Undo:** `wsl --uninstall`, then turn off Virtual Machine Platform in Windows Features. MachineConfigs doesn't do this.
+
+**Ubuntu distribution (2026-12-25).** `package.wsl-ubuntu` uses the Windows `wsl-distribution` consumer. The standard `Ubuntu` name follows the release currently offered by WSL for fresh installs. A separately installed `Ubuntu-24.04`, the Ubuntu Store launcher and Docker's distribution do not satisfy it. Existing distributions are never upgraded, converted, unregistered or reset by apply.
+
+The catalog sets `make_default: true` for Ubuntu. This boolean defaults to false for other distributions; the builder rejects multiple defaults. Audit compares the current user's `Lxss\DefaultDistribution` with the registration ID and reports a mismatch as MISSING. After confirming the WSL 2 registration, apply runs `wsl --set-default Ubuntu` only when needed, before first-run account setup. This also repairs a later change of default without reinstalling. The runner verifies the result by reading the registration again. The choice of distribution is separate from the WSL version and the Linux login account.
+
+The adapter reads the current user's `Lxss` registration and confirms the exact distribution name using the installed WSL client's `--list --quiet`. Checks never launch Linux. A WSL 1 registration is DRIFT. An inconsistent registration or failed list is FAILED. For a missing registration, stage 3 runs `wsl --install Ubuntu --version 2 --no-launch` unelevated and rechecks registration. `RunOOBE` or a missing/nonpositive default user ID means MANUAL: run `wsl -d Ubuntu`, finish Linux account setup, then rerun apply. A deliberately root-only setup needs manual review. `mcfg verify` cannot waive these checks. This verifies registration and account metadata; it does not test a running shell.
 
 ## First-time setup of a target
 
@@ -235,6 +241,8 @@ Everything below follows documentation or was seen on the build PC, but has not 
 
 | Date | OS | Ran | Result |
 |---|---|---|---|
+| 2026-12-25 | Ethan-Laptop, Windows 11 build 26300 | Default distribution: Windows, builder, runner and migration suites, catalog validator and read-only live audit compared with `wsl --status`. | 220 tests passed; 131 configurations validated. Both live checks reported Ubuntu as default. Fresh installation, default repair, failure and repeat apply used simulated WSL state. |
+| 2026-12-25 | Ethan-Laptop, Windows 11 build 26300, WSL 3.0.5 | Builder, Windows, partial builds, runner, runtime, profile migration and four guarded WSL consumer tests. Separate authorized live reset of Ubuntu only: ran the scoped installer from a temporary laptop build, observed first-run MANUAL, then audited after account setup. Checked Store registration and Start entry for Roblox. | 255 tests passed; validator PASS (131 configurations). Ubuntu 26.04.1 LTS ran as a non-root user on WSL 2; Ubuntu restored as default, Docker registration preserved. Store registration healthy; gameplay and a clean WSL feature installation with reboot were not tested. |
 | 2026-12-16 | Ethan-Desktop (Windows 11 build 26200), read-only | `winget search`/`show`, `Get-StartApps`, `winget export` and file checks for the new packages (OpenCode, Discord, Spotify Store, ChatGPT Classic, Claude) and the pinned apps' Start menu IDs and paths. Renamed `winvm-full` to `winvm`, archived the old `winvm`, `winvm-lean` and `winvm-smb`, added the `desktop` profile and the screenshot's pins. Validator; full suite | Validator PASS (98 configurations); 383 tests OK (15 skipped). Neither profile run yet |
 | 2026-12-16 | Build PC (Windows 11 build 26200, PowerShell 5.1) | Added `desktop.wallpaper` (new `wallpapers` source root; MountainWorld.jpg, fit, in `winvm-full`). Consumer tests with a fake registry and a recording stand-in for `SystemParametersInfo` (install, fit values, refresh, activation gate); builder tests (only the named file bundled; refused settings); validator; full suite | Validator PASS (91 configurations); 383 tests OK (15 skipped). Not yet run on winvm |
 | 2026-12-16 | Build PC (Windows 11 build 26200, PowerShell 5.1) | Added `unison.profiles` (managed copy of `Z:\Documents\UnisonProfiles` into `%USERPROFILE%\.unison`, through the new `documents` source root) and made `desktop.explorer-pins` create missing folders. Consumer tests (install, refresh, drift and consented replace, Unison's own files kept; folder creation and an uncreatable path); validator; full suite | Validator PASS (90 configurations); 379 tests OK (15 skipped). Not yet run on winvm |

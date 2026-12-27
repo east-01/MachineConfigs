@@ -2,17 +2,18 @@
 from __future__ import annotations
 
 from pathlib import Path
+import os
+import plistlib
 from typing import Dict, List, Optional
 
 from runner import process
 from runner.adapter import Adapter
-from runner.model import CONVERGED, FAILED, MISSING, UNSUPPORTED, WARNING, Result
+from runner.model import CONVERGED, DRIFT, FAILED, MISSING, UNSUPPORTED, WARNING, Result
 from runner.onepassword import OnePasswordSession, detect_op_mode  # noqa: F401 (re-exported)
 from runner.providers import HomebrewProvider
 
-SNIPPET_KINDS = {"bash-profile-snippet", "zsh-profile-snippet"}
 LOADER_KINDS = {"bash-profile-loader", "zsh-profile-loader"}
-CONSUMER_KINDS = SNIPPET_KINDS | LOADER_KINDS | {
+CONSUMER_KINDS = LOADER_KINDS | {
     "ssh-authorized-keys", "ssh-config", "smb-share-mount", "wireguard-client-tunnel",
     "remote-login", "power-settings", "wireguard-endpoint-switch", "pinned-apps",
 }
@@ -40,8 +41,6 @@ class MacOSAdapter(OnePasswordSession, Adapter):
     # -- configurations -------------------------------------------------------
     def _consumer_argv(self, mode: str, node: dict) -> Optional[List[str]]:
         kind = node.get("kind")
-        if kind in {"path-item", "bin-script"}:
-            return self.script_argv(mode, node)
         if kind not in CONSUMER_KINDS:
             return None
         if kind in LOADER_KINDS:
@@ -52,18 +51,57 @@ class MacOSAdapter(OnePasswordSession, Adapter):
         return ["/bin/bash", self.dispatch, mode, kind, node["name"], *node.get("args", [])]
 
     def probe_configuration(self, node: dict) -> Result:
+        if node.get("kind") == "login-resume":
+            return self._login_resume(False)
         argv = self._consumer_argv("verify", node)
         if argv is None:
             return super().probe_configuration(node)
         return process.consumer_probe(argv, env=self._consumer_env(node))
 
     def apply_configuration(self, node: dict) -> Optional[Result]:
+        if node.get("kind") == "login-resume":
+            return self._login_resume(True)
         argv = self._consumer_argv("apply", node)
         if argv is None:
             return None
         return process.consumer_apply(argv, env=self._consumer_env(node))
 
+    @staticmethod
+    def _login_resume(apply):
+        """LaunchAgent checks at the next GUI login. Only pending work opens Terminal."""
+        home = Path.home()
+        scripts = home / ".config/machineconfigs/scripts/mcfg"
+        label = "local.machineconfigs.resume"
+        script = scripts / "mcfg.py"
+        if not script.is_file():
+            return Result(MISSING, "Login recovery requires the installed mcfg command")
+        agent = plistlib.dumps(dict(Label=label, RunAtLoad=True, LimitLoadToSessionType="Aqua",
+                                    ProgramArguments=["/usr/bin/python3", "-I", str(script), "--login"]))
+        command = b'#!/bin/sh\nexec /usr/bin/python3 -I "$HOME/.config/machineconfigs/scripts/mcfg/mcfg.py" --continue\n'
+        files = [(scripts / "resume.command", command, 0o700),
+                 (home / "Library/LaunchAgents" / (label + ".plist"), agent, 0o600)]
+        missing = []
+        for path, content, mode in files:
+            if any(p.is_symlink() for p in [path, *path.parents]):
+                return Result(DRIFT, f"Linked login recovery path: {path}")
+            if not path.exists():
+                missing.append((path, content, mode))
+            elif (not path.is_file() or path.read_bytes() != content
+                  or path.stat().st_uid != os.getuid() or path.stat().st_mode & 0o022
+                  or (mode == 0o700 and not os.access(path, os.X_OK))):
+                return Result(DRIFT, f"Existing login recovery file differs; review {path}")
+        if missing and not apply:
+            return Result(MISSING, "Login recovery is not installed")
+        for path, content, mode in missing:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("xb") as handle:
+                handle.write(content)
+            path.chmod(mode)
+        return Result(CONVERGED, "Current user's login recovery configured")
+
     def replace(self, node: dict) -> Optional[Result]:
+        if self.uses_resource(node):
+            return None
         argv = self._consumer_argv("replace", node)
         return process.consumer_replace(argv, env=self._consumer_env(node)) if argv else None
 

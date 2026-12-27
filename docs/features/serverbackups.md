@@ -1,9 +1,9 @@
 # ServerBackups
 
 The partial Linux x64 profiles `golth` and `talos` describe the currently
-managed ServerBackups state for each machine. They include only backup-related
-packages, credentials, policy, units, directories, metrics, and timers; other
-machine configuration can be added incrementally.
+managed ServerBackups state for each machine. Both include the [extfd command](external-files.md);
+Golth also selects the AgentConfigs cache. These partial selections never
+retire existing registrations.
 
 ## Desired state
 
@@ -54,7 +54,9 @@ From the MachineConfigs PowerShell checkout:
 .\Build-Distribution.ps1 -Profile talos -Version 0.2.13 -Delivery scp -SshTarget talos -NonInteractive
 ```
 
-On the corresponding host, inspect then apply the canonical profile:
+Before applying on the host, arrange the [approved Linux release](../specs/extfd.md#linux-approval)
+for this exact manifest. A delivery to `~/mcfg` alone cannot authorize root code.
+Then inspect and apply the canonical profile:
 
 ```sh
 bash ~/mcfg/configuremachine.sh --profile golth --dry-run

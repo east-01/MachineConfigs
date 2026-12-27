@@ -4,6 +4,7 @@ An `export:` block names the local files; the effective root/path is the one
 install reads from. See docs/specs/export.md.
 """
 import re
+import stat
 from pathlib import Path, PureWindowsPath
 
 import sources
@@ -114,16 +115,20 @@ def holds_secret(spec: dict) -> bool:
 
 
 def saved_files(repo: Path, config_id: str, spec: dict, before_export: bool = False) -> list:
+    return saved_files_at(sources.resolve_root(repo, location(spec)), config_id, spec, before_export)
+
+
+def saved_files_at(base: Path, config_id: str, spec: dict, before_export: bool) -> list:
     """The files to bundle: all of them, or none when nothing was exported yet."""
     wanted, found = files(spec), []
-    base = sources.resolve_root(repo, wanted[0])
+    checked = set()
     for item in wanted:
-        path = base.joinpath(*sources.relative_path(item["path"]).parts)
-        sources.assert_unlinked(path.absolute())
-        if path.is_file():
-            found.append(item)
-        elif path.exists():
+        _, info = sources.inspect_source(base, item, checked)
+        if info is None:
+            continue
+        if not stat.S_ISREG(info.st_mode):
             raise ValueError(f"Export location is not a file: {sources.bundle_path(item)}")
+        found.append(item)
     if found and len(found) != len(wanted):
         missing = [sources.bundle_path(item) for item in wanted if item not in found]
         raise ValueError(f"'{config_id}' is only partly exported; missing {', '.join(missing)}. Run -Export again.")

@@ -319,6 +319,8 @@ class HelperTests(unittest.TestCase):
             {"id": "wireguard.tunnel", "kind": "wireguard-client-tunnel",
              "args": ["T", "vpn.example", "51821", "10.8.0.0/24", "25", "v", "i", "f", "external/secrets/wg"],
              "export": {"private_key": "T.key"}},
+            {"id": "wireguard.switch", "kind": "wireguard-endpoint-switch",
+             "args": ["T", "vpn.example", "51821", "192.0.2.1", "192.0.2.2", "10.8.0.10", "20", "12"]},
         ]}
         (self.root / "execution-plan.json").write_text(json.dumps(self.plan), encoding="utf-8")
         restore = self.root / "external" / "secrets" / "wg"
@@ -405,6 +407,10 @@ class HelperTests(unittest.TestCase):
         answer = self.consumer_call("power.settings", "power-settings")
         self.assertEqual(answer["Code"], 0, answer)
         self.assertEqual(answer["Data"]["Settings"], {"sleep": 0})
+        answer = self.ask("wireguard.switch", "endpoint-switch")
+        self.assertEqual(answer["Code"], 0, answer)
+        self.assertRegex(answer["Data"]["Sid"], r"^S-1-[0-9-]+$")
+        self.assertEqual(answer["Data"]["TunnelName"], "T")
 
     def test_a_consumer_refuses_a_pipe_owned_by_another_process(self):
         self.start()
@@ -431,6 +437,7 @@ class HelperTests(unittest.TestCase):
             ("windows.clear-apps", "choco-uninstall", {"Package": "rustdesk\n"}),
             ("power.settings", "power-settings", {"power-settings": "x"}),
             ("wireguard.tunnel", "wireguard-export", {}),
+            ("wireguard.switch", "endpoint-switch", {"Sid": "S-1-5-18"}),
             ("wireguard.tunnel", "wireguard-tunnel", {"Action": "restore", "Address": "10.0.0.1/32"}),
         ):
             with self.subTest(operation=operation, node=node_id, values=values):
@@ -623,12 +630,15 @@ class ConsumerTests(unittest.TestCase):
 
     def test_managed_file_round_trip(self):
         source, target = self.base / "config.ini", self.base / "AppData" / "unisonw" / "config.ini"
-        args = f"-ConfigId u -Source '{source}' -Destination '%APPDATA%\\unisonw\\config.ini' -Mode"
-        run = lambda mode: self.consumer("managed-file.ps1", f"{args} {mode}")
-        self.assertEqual(run("verify")[0], 4)
+        from extfd_fixture import invoke
+        def run(mode):
+            done = invoke(self.base, mode, "managed-file", "unison.settings", source,
+                          r"%APPDATA%\unisonw\config.ini", runtime_source=str(source))
+            return done.returncode, done.stdout
+        self.assertEqual(run("verify")[0], 1)
         target.parent.mkdir(parents=True)
         target.write_bytes(b"by hand")
-        self.assertEqual(run("apply")[0], 0, "no saved copy: left as it is")
+        self.assertEqual(run("apply")[0], 1, "an unavailable live source must be reported")
         self.assertEqual(target.read_bytes(), b"by hand")
         source.write_bytes(b"saved")
         self.assertEqual(run("apply")[0], 5)
@@ -640,8 +650,12 @@ class ConsumerTests(unittest.TestCase):
         # A local edit that was exported and came back in the next bundle.
         target.write_bytes(b"edited")
         source.write_bytes(b"edited")
-        self.assertEqual(run("verify")[0], 0)
+        backups = set((self.base / "State").glob("*.backup-*.json"))
+        previous = target.stat().st_mtime_ns
+        self.assertEqual(run("verify")[0], 4)
         self.assertEqual(run("apply")[0], 0)
+        self.assertEqual(set((self.base / "State").glob("*.backup-*.json")), backups)
+        self.assertEqual(target.stat().st_mtime_ns, previous)
         source.write_bytes(b"after that")
         self.assertEqual(run("apply")[0], 0, "the edit became the managed version")
 

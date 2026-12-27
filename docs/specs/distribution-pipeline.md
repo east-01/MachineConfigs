@@ -48,7 +48,7 @@ The expanded directory is kept in `dist/` for review. USB delivery copies the co
 
 Validation (2026-12-21, Windows 11 x64): 15 partial-build, version and source tests passed. An offline laptop build through the PowerShell launcher finished in 5.7 seconds with six omitted configurations and zero external sources. It used temporary output and `-Delivery finish`.
 
-Before reading external files, the builder checks only the mapped folders needed by the selected configurations. It checks distinct paths in parallel, with a five-second deadline per probe. Each probe runs in a separate local process because a disconnected SMB drive can stall filesystem calls even after cancellation. The deadline covers the initial check; a connection lost later during hashing or copying can still interrupt the build.
+Before reading external files, the builder checks only the mapped folders needed by the selected configurations. It checks distinct paths in parallel, with a five-second deadline per probe. Each probe runs in a separate local process because a disconnected SMB drive can stall filesystem calls even after cancellation. [Review and copying](#external-payloads) have separate deadlines.
 
 If a folder is unavailable, review lists affected IDs by logical root. Choose `retry` after reconnecting, `partial` to continue, or `cancel` (default) to stop before publishing. Automation requires `-AllowPartial` / `--allow-partial` to continue. This permission applies to unavailable roots only. Invalid mappings, unsafe paths, incomplete key pairs and missing required files under reachable roots still fail. `-BeforeExport` remains a separate [export option](export.md#building-before-anything-was-exported).
 
@@ -79,6 +79,12 @@ On macOS and Linux, SCP delivery verifies the archive before extraction and requ
 
 ## External payloads
 
+All bundles, including offline ones, carry the [locked extfd runtime](extfd.md)
+under `config/shared/extfd`. Both manifest and plan record `extfd_version`.
+The plan distinguishes the initial bundle path from the absolute target
+`runtime_source` for live resources. Only complete selections may retire
+obsolete registrations.
+
 `repo-file` copies from `config/`; `external-file` copies to
 `external/<root>/<path>`. Committed `distpy/source-roots.json` resolves named
 roots by case-insensitive build hostname, with no override. Missing mappings/
@@ -90,6 +96,39 @@ Review lists external paths/hashes before consent. Manifest fields
 or `not-a-git-checkout`, and bundled-file SHA-256, never absolute source paths.
 Generated Unix PATH snippets live under `generated/path/`. No generated
 snippet is executed during builds. See [design and test record](unison.md).
+
+### External file review and staging
+
+The builder processes independent logical roots in parallel, with one local
+worker per root. Configurations sharing a root run in order. The console names
+each configuration as it starts and lists outstanding work every five seconds.
+Review and copying each allow 60 seconds per configuration, including active
+transfers. Git commands have a 15-second limit each. A timeout stops the
+workers and fails the build before publication, even with `-AllowPartial`.
+Check share connectivity and retry.
+
+Each scan checks the selected path's ancestors and rejects links and Windows
+reparse points. For directory sources it checks each child using the directory
+listing without following links. An export checks only the named files and can
+share parent checks within a pair. The private-key warning uses the same
+inventory as the SHA-256 review. Git state is collected once per root during
+review; ordinary folders without `.git` skip Git discovery.
+
+After approval, a new set of workers checks paths and membership again before
+copying to staging. The builder compares the staged external paths and hashes
+with the review before publication. Any difference requires a fresh review.
+The manifest uses the verified review records without another network scan.
+No source checks or file contents are cached across builds.
+
+Verification (2026-12-25, Windows 11 x64, Python 3.13.17): 181 tests passed
+across `test_build`, `test_export`, `test_windows`, `test_script_sources`,
+`test_partial_build`, `test_migration_integration` and `test_serverbackups_integration`.
+The catalog validator passed for 131 configurations. Tests used temporary
+sources, including dummy keys, with simulated worker timeouts. A separate
+metadata-only measurement on the laptop's mapped drive covered 11 files
+in 10.65 seconds, versus 151.3 seconds summed across the earlier sequential
+checks. The measurements exclude content hashes and copying. Network
+conditions vary. Native macOS and Linux builds were not tested.
 
 ## Line endings
 

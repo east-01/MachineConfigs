@@ -1,48 +1,58 @@
-# Managed-file updates and consented replacement (D1)
+# Managed-file updates and consented replacement
 
-**Decision:** 2026-12-13, part of the [package-kind migration](package-kind-migration.md).
+**Decision:** 2026-12-27. [extfd](extfd.md) supersedes D1's adjacent
+records and backups. The earlier verification records below are historical.
 
 Applies to managed shell snippets (including generated Unix `path-item`
-snippets), SSH configuration fragments and `bin-script` payload files/shims.
-On apply/replace, record SHA-256 of installed bytes beside the file.
+snippets), SSH configuration fragments, `bin-script` payload files/shims,
+Windows `managed-file` and `unison.profiles`.
+On apply, extfd records verified file fingerprints in its protected registry state.
 Verification and dry-run are read-only, including when no record exists.
 
-| Installed vs recorded | Installed vs bundle | Verify | Apply |
+| Installed vs recorded | Installed vs selected source | Verify | Apply |
 |---|---|---|---|
-| Same | Same | CONVERGED | No content change |
-| Same | Different | MISSING, “out of date with the bundle” | Back up, update silently, record hash |
-| Different | Any | DRIFT, “edited on this machine” | Consent required |
-| No record, file exists | Same | CONVERGED | Adopt by recording hash |
+| Same | Same | CONVERGED | Leave file and record untouched |
+| Same | Different | MISSING (update pending) | Back up, update silently, record hash |
+| Different | Same | MISSING (adoption pending) | Refresh the record and reconcile declared metadata |
+| Different | Different | DRIFT, “edited on this machine” | Consent required |
+| No record, file exists | Same | MISSING (adoption pending) | Adopt by recording hash |
 | No record, file exists | Different | DRIFT, “unknown origin” | Consent required |
 | File absent | — | MISSING | Install and record hash |
 
-Backup before overwriting; never delete the old contents without a successful
-backup. Backups use unique timestamped names in a managed `backup/` directory,
-mode 0600 on Unix and private user access on Windows. The replacement result
-names its backup path. Sidecars and managed paths must not follow symlinks or
-Windows reparse points; unsafe/non-regular destinations remain DRIFT even
-with consent.
+For ordinary files, extfd verifies a protected backup before replacing any
+bytes. The receipt identifies the resource and backup versions. Unsafe
+paths, hard links, reparse points and invalid state fail closed. Confidential
+supplied resources have no content backups or snapshots; the router consumer
+refuses to replace differing credentials.
 
-## Exception: `managed-file`
+## Matching local edits
 
-That kind's file is also what [export](export.md) saves. A local edit that
-equals the bundle's copy is therefore CONVERGED, and apply records it as the
-managed version: the edit was exported and came back.
+An edit can also reach the authoritative source through [Unison sync](unison.md)
+or [export](export.md). After path safety checks,
+an exact match takes precedence over an older baseline. Apply
+updates only the record, without a backup or a replacement prompt. The next
+source update can then recognize the file as untouched. Verification never
+repairs records.
+
+Unison checks the whole folder before writing any records. An unresolved
+edit prevents partial updates. Linux files and systemd units use the same
+comparison in extfd system scope.
 
 ## Engine and prompt
 
 Only `--apply`, for a DRIFT node with `replace_on_drift: true`, may ask on
 stderr:
 
-> `<id>` was edited on this machine. Replace it with the bundle's version? The current file is backed up first. [y/N]
+> `<id>` was edited on this machine. Replace it with the reviewed version? The current file is backed up first. [y/N]
 
-Yes calls the consumer's `replace` mode and probes again. No, Enter or end
+Yes authorizes only the inspected extfd review token. No, Enter or end
 of input leaves DRIFT, “kept local edits (declined)”. Non-interactive or
 non-terminal runs never replace. Audit never prompts for replacement and
 says apply will offer it. JSON stdout remains machine-readable.
 
-Consumers keep exit codes 0 (converged), 2 (usage), 3 (unsupported),
-4 (missing), 5 (drift/refused); replace does not bypass unsafe-path refusals.
+The runner translates the prepared API's result into its own statuses.
+Unchanged files may still need metadata repair. Modified prune candidates
+are blocked and never prompt for destructive replacement.
 
 ## User-owned blocks are never replaced
 
@@ -56,12 +66,19 @@ Preserve all unrelated user content and deselected snippet files.
 
 Exercise real scripts in isolated homes/profiles: install/reapply, legacy
 no-record adoption, unknown-origin conflict, source update with backup,
-hand edit (even when it happens to match a new bundle), explicit replace,
+hand edit that matches a new bundle, conflicting hand edit, explicit replace,
 symlink/reparse refusals and edited user-owned hook/Include blocks.
 Engine tests cover yes/no/Enter/EOF, no terminal, non-interactive, audit
 never prompting and clean JSON. See the migration's integration test record.
 
 ### Test record
+
+2026-12-25: 144 targeted tests passed on Windows 11 x64 with PowerShell and
+Git Bash, covering the runner, runtime, managed settings round trip, Unison
+profiles, snippets, SSH fragments and scripts. Tests used temporary files.
+The Unison tests cover stale and missing hashes, repeat apply, mixed drift,
+unsafe records and a subsequent update with backup. Git Bash `bash -n`
+passed for `managed-files.sh`. No native macOS or Linux run.
 
 2026-12-13: real Windows snippet/SSH consumers ran under PowerShell 5.1 on
 Windows 11 build 26200 with isolated paths. Shared Unix consumers ran under

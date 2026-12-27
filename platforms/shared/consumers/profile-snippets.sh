@@ -8,8 +8,8 @@ MODE="${1:?Missing mode}"
 KIND="${2:?Missing profile snippet kind}"
 . "$(dirname "$0")/managed-files.sh"
 case "$KIND" in
-  bash-profile-snippet|bash-profile-loader) SHELL_ID=bash; EXTENSION=sh ;;
-  zsh-profile-snippet|zsh-profile-loader) SHELL_ID=zsh; EXTENSION=zsh ;;
+  bash-profile-loader) SHELL_ID=bash; EXTENSION=sh ;;
+  zsh-profile-loader) SHELL_ID=zsh; EXTENSION=zsh ;;
   *) echo "Unsupported macOS profile snippet kind: $KIND" >&2; exit 3 ;;
 esac
 case "$MODE" in apply|verify|replace|dry-run) ;; *) echo "Unsupported profile snippet mode." >&2; exit 2 ;; esac
@@ -22,17 +22,6 @@ esac
 IDS=()
 SOURCES=()
 ORDERS=()
-case "$KIND" in
-  *-snippet)
-    [ "$#" -eq 4 ] || [ "$#" -eq 5 ] || exit 2
-    ID="$3"; SOURCE="$4"
-    [[ "$ID" =~ ^[A-Za-z0-9_.-]+$ ]] && [ "$ID" != . ] && [ "$ID" != .. ] || exit 2
-    DESTINATION="$HOME/.config/machineconfigs/$SHELL_ID/snippets/$ID.snippet"
-    if [ "$MODE" = verify ]; then mf_state "$DESTINATION" "$SOURCE"; exit $?; fi
-    [ "$MODE" != dry-run ] || exit 0
-    mf_install "$MODE" "$DESTINATION" "$SOURCE"; exit $?
-    ;;
-esac
 while [ "$#" -gt 2 ]; do
   [ "$#" -ge 5 ] || { echo "Incomplete profile snippet selection." >&2; exit 2; }
   ID="$3"

@@ -10,8 +10,8 @@ RUNNER_ARGS=()
 
 usage() {
   cat <<'EOF'
-Usage: ./configuremachine.sh --profile mack (--dry-run | --audit | --apply | --list)
-                             [--only ID ...] [--json] [--non-interactive]
+Usage: ./configuremachine.sh --profile mack (--dry-run | --audit | --apply [--full] | --verify-manual | --list | --status | --resume | --cancel)
+                             [--only ID ...] [-v | --verbose] [--json] [--non-interactive]
        ./configuremachine.sh --bootstrap
 
   --dry-run          Show the dependency-ordered pool; probe and change nothing.
@@ -20,9 +20,11 @@ Usage: ./configuremachine.sh --profile mack (--dry-run | --audit | --apply | --l
   --apply            Converge every app, configuration and readiness check whose
                      prerequisites are satisfied; report everything else.
   --list             Print node IDs in execution order.
+  --verify-manual    Confirm pending manual packages after testing them.
   --only ID          Limit to a node (app:git, config:ssh.config, or a bare ID)
                      plus its dependencies. Repeatable.
   --json             Emit the report as JSON.
+  -v, --verbose      Show unmanaged software in audit, apply and resume reports.
   --non-interactive  Never prompt; nodes that would are reported SKIPPED.
 EOF
 }
@@ -41,7 +43,8 @@ if [ "$(uname -s)" != Darwin ]; then echo "This configurator requires macOS." >&
 version="$(sw_vers -productVersion)"
 arch="$(uname -m)"
 case "$arch" in arm64|x86_64) ;; *) echo "Unsupported architecture: $arch" >&2; exit 2;; esac
-echo "Detected macOS $version ($arch)."
+echo "Detected macOS $version ($arch)." >&2
+check_build_tools() {
 if ! xcode-select -p >/dev/null 2>&1; then
   echo "Xcode Command Line Tools are missing. Run: xcode-select --install"
   echo "Complete the interactive Apple installation, then rerun this script."
@@ -54,7 +57,7 @@ if ! command -v brew >/dev/null 2>&1; then
   case "$arch" in arm64) default_brew=/opt/homebrew/bin/brew ;; *) default_brew=/usr/local/bin/brew ;; esac
   if [ -x "$default_brew" ]; then
     eval "$("$default_brew" shellenv)"
-    echo "Homebrew was not on PATH in this shell; using ${default_brew%/bin/brew}."
+    echo "Homebrew was not on PATH in this shell; using ${default_brew%/bin/brew}." >&2
   fi
 fi
 if ! command -v brew >/dev/null 2>&1; then
@@ -67,6 +70,11 @@ brew_prefix="$(brew --prefix)"
 case "$arch:$brew_prefix" in
   arm64:/opt/homebrew|x86_64:/usr/local) ;;
   *) echo "Review Homebrew prefix '$brew_prefix' for architecture '$arch' before proceeding." >&2; exit 4 ;;
+esac
+}
+case " ${RUNNER_ARGS[*]:-} " in
+  *" --status "*|*" --cancel "*) ;;
+  *) check_build_tools ;;
 esac
 # The Command Line Tools provide /usr/bin/python3 (3.9+), which the runner uses.
 PYTHON=/usr/bin/python3
@@ -85,14 +93,14 @@ if ! python_check="$("$PYTHON" -c 'import sys; v = sys.version_info; sys.exit(0 
   esac
   exit 3
 fi
-echo "Bootstrap checks passed."
+echo "Bootstrap checks passed." >&2
 [ "$BOOTSTRAP_ONLY" -eq 1 ] && exit 0
 
 [ "$PROFILE" = "mack" ] || { echo "Select an explicit supported profile: --profile mack" >&2; exit 2; }
 [ "$arch" = arm64 ] || { echo "Fatal: Mack profile requires arm64; detected $arch." >&2; exit 2; }
 MODEL="$(/usr/sbin/sysctl -n hw.model 2>/dev/null || true)"
 case "$MODEL" in Macmini9,1|Macmini*) ;; *) echo "Fatal: unexpected Mac model '$MODEL'; verify Mack identity." >&2; exit 2;; esac
-printf 'Profile: %s\nHost: %s\nModel: %s\nArchitecture: %s\n\n' "$PROFILE" "$(hostname)" "$MODEL" "$arch"
+printf 'Profile: %s\nHost: %s\nModel: %s\nArchitecture: %s\n\n' "$PROFILE" "$(hostname)" "$MODEL" "$arch" >&2
 
 exec "$PYTHON" -I "$ROOT/platforms/shared/configure.py" \
   --root "$ROOT" --platform macos --profile "$PROFILE" ${RUNNER_ARGS[@]+"${RUNNER_ARGS[@]}"}

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import copy
 import fnmatch
 import heapq
@@ -21,13 +20,16 @@ import tarfile
 import tempfile
 import uuid
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 from urllib.parse import urlsplit
 
 import yaml
 import exports
+import external
+from external import file_hash
 import sources
+import vendor_extfd
 import staging
 from rich.console import Console
 from rich.panel import Panel
@@ -190,7 +192,10 @@ OVERRIDABLE_SETTINGS: dict[str, set[str]] = {
     "taskbar-settings": {"search", "widgets", "resume"},
     "system-theme": {"mode"},
     "wireguard-client-tunnel": {"allowed_ips", "endpoint_host", "endpoint_port", "keepalive_seconds", "export_path"},
-    "managed-file": {"source_path", "mode"},
+    "managed-file": {"source_path", "mode", "runtime_source"},
+    "external-directory": {"runtime_source"},
+    "unison-profiles": {"runtime_source"},
+    "bin-script": {"runtime_source"},
     "unison-reset-ready": {"max_age_hours"},
     "wireguard-endpoint-switch": {
         "lan_endpoint", "relay_endpoint", "probe_address", "cooldown_seconds", "verification_seconds",
@@ -278,7 +283,8 @@ CONSUMERS: dict[tuple[str, str], dict] = {
     ("linux", "managed-directory"): {"refresh_on_apply": True, "elevation": "sudo-per-operation"},
     ("linux", "systemd-units"): {"replace_on_drift": True, "refresh_on_apply": True,
                                   "elevation": "sudo-per-operation"},
-    ("linux", "systemd-dropins"): {"refresh_on_apply": True, "elevation": "sudo-per-operation"},
+    ("linux", "systemd-dropins"): {"refresh_on_apply": True, "replace_on_drift": True,
+                                  "elevation": "sudo-per-operation"},
     ("linux", "systemd-unit-state"): {"refresh_on_apply": True, "elevation": "sudo-per-operation"},
     ("linux", "onepassword-item-import"): {
         "elevation": "sudo-per-operation", "refresh_on_apply": True,
@@ -313,6 +319,7 @@ CONSUMERS: dict[tuple[str, str], dict] = {
     ("windows", "disable-settings-sync"): {"interactive": True, "elevation": "uac-per-operation"},
     ("windows", "set-execution-policy"): {},
     ("windows", "wsl"): {"interactive": True, "elevation": "uac-per-operation"},
+    ("windows", "wsl-distribution"): {"section": "Applications", "reapply_on_failed": False},
     ("windows", "remote-shutdown"): {
         "interactive": True, "elevation": "uac-per-operation", "refresh_on_apply": True},
 }
@@ -343,7 +350,9 @@ for _platform, _shells in {
 for _platform in ("macos", "windows"):
     CONSUMERS[(_platform, "ssh-config")].update(replace_on_drift=True, refresh_on_apply=True)
 for _platform in PLATFORMS:
+    CONSUMERS[(_platform, "login-resume")] = {}
     CONSUMERS[(_platform, "bin-script")] = {"replace_on_drift": True, "refresh_on_apply": True}
+    CONSUMERS[(_platform, "external-directory")] = {"replace_on_drift": True, "refresh_on_apply": True}
     CONSUMERS[(_platform, "path-item")] = (
         {} if _platform == "windows" else {"replace_on_drift": True, "refresh_on_apply": True})
     CONSUMERS[(_platform, "unison-hub-login")] = {"section": "Readiness checks"}
@@ -598,6 +607,22 @@ def validate_configuration_spec(platform: str, config_id: str, spec: dict) -> No
     kind = spec.get("kind")
     if not isinstance(kind, str) or not kind or _has_control_characters(kind):
         raise ValueError(f"Configuration '{config_id}' requires a valid kind.")
+    if spec.get("delivery", "snapshot") not in ("live", "snapshot"):
+        raise ValueError(f"Unsupported delivery for {config_id}")
+    if spec.get("delivery") == "live":
+        if (kind not in {"external-directory", "unison-profiles", "managed-file", "bin-script"}
+                or (platform == "linux" and kind == "managed-file")
+                or not source or source["type"] != "external-file"):
+            raise ValueError(f"Unsafe live resource: {config_id}")
+    elif "runtime_source" in spec:
+        raise ValueError("Runtime source requires live delivery")
+    if kind == "external-directory" and (config_id != "agents.configs" or spec.get("delivery") != "live"):
+        raise ValueError("Expected the live AgentConfigs directory")
+    if "exclude" in spec and (kind not in {"external-directory", "unison-profiles"}
+                               or not isinstance(spec["exclude"], list)
+                               or any(not isinstance(p, str) or not 0 < len(p) <= 256 or set(p) & set("/\\\0")
+                                      for p in spec["exclude"])):
+        raise ValueError(f"Invalid basename exclusions: {config_id}")
     if "elevated_install" in spec and (
             not isinstance(spec["elevated_install"], bool) or platform != "windows"
             or kind != "package" or spec.get("provider") != "winget"):
@@ -711,7 +736,7 @@ def validate_configuration_spec(platform: str, config_id: str, spec: dict) -> No
             raise ValueError(f"onepassword-secure-files '{config_id}' needs a safe destination and session requirement.")
         files = spec.get("files")
         if (not isinstance(files, dict) or not files
-                or not all(isinstance(field, str) and re.fullmatch(r"[A-Za-z0-9_-]+", field)
+                or not all(isinstance(field, str) and re.fullmatch(r"[a-z0-9_-]+", field)
                            and isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_.-]+", name)
                            and name not in {".", ".."} for field, name in files.items())
                 or len(set(files.values())) != len(files)):
@@ -766,6 +791,13 @@ def validate_configuration_spec(platform: str, config_id: str, spec: dict) -> No
             not isinstance(spec.get("hub"), str)
             or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", spec["hub"])):
         raise ValueError(f"'{config_id}' needs a safe SSH hub alias.")
+    if kind == "wsl-distribution":
+        if not isinstance(spec.get("make_default", False), bool):
+            raise ValueError(f"'{config_id}' make_default must be a boolean.")
+        if (platform != "windows" or "windows.wsl" not in requirements
+                or not isinstance(spec.get("distribution"), str)
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", spec["distribution"])):
+            raise ValueError(f"'{config_id}' needs a WSL distribution name and requires windows.wsl.")
     if kind == "package":
         provider = spec.get("provider")
         if not isinstance(provider, str) or provider not in PACKAGE_PROVIDERS.get(platform, set()):
@@ -797,10 +829,16 @@ def validate_configuration_spec(platform: str, config_id: str, spec: dict) -> No
         sys.path.insert(0, str(ROOT / "platforms" / "shared"))
         from runner.providers import valid_program_file, verification_argv
         record = spec["verify"]
-        if (not isinstance(record, dict) or set(record) - {"command", "files", "evidence", "note"}
-                or not (record.get("command") or record.get("files"))
+        if (not isinstance(record, dict) or set(record) - {"command", "files", "appx_family", "evidence", "note"}
+                or not (record.get("command") or record.get("files") or record.get("appx_family"))
                 or not (record.get("evidence") or record.get("note"))):
             raise ValueError(f"Configuration '{config_id}' has an invalid verify block.")
+        if "appx_family" in record and (
+            platform != "windows" or kind != "package" or spec.get("provider") != "manual"
+            or "files" in record or "command" in record or not isinstance(record["appx_family"], str)
+            or not re.fullmatch(r"[A-Za-z0-9.-]+_[a-z0-9]{13}", record["appx_family"])
+        ):
+            raise ValueError(f"Configuration '{config_id}' has an invalid verify.appx_family.")
         if "command" in record:
             if not isinstance(record["command"], str) or _has_control_characters(record["command"]):
                 raise ValueError(f"Configuration '{config_id}' has an invalid verify command.")
@@ -935,8 +973,10 @@ def consumer_args(platform: str, config_id: str, spec: dict, config_defs: dict[s
         _require_text(source, ("vault", "item", "field"),
                       f"Configuration '{config_id}' has an incomplete 1Password source.")
         return [account, ",".join(allowed_from), source["vault"], source["item"], source["field"]]
-    if kind in {"remote-login", "disable-settings-sync", "set-execution-policy", "wsl"}:
+    if kind in {"remote-login", "disable-settings-sync", "set-execution-policy", "wsl", "login-resume"}:
         return []
+    if kind == "wsl-distribution":
+        return [spec["distribution"]]
     if kind == "clear-apps":
         # finish_clear_apps sets its arguments once every package node is known.
         return []
@@ -945,7 +985,7 @@ def consumer_args(platform: str, config_id: str, spec: dict, config_defs: dict[s
         return []
     if kind == "explorer-pins":
         return [json.dumps(explorer_pin_folders(config_id, spec), separators=(",", ":"))]
-    if kind == "unison-profiles":
+    if kind in ("unison-profiles", "external-directory"):
         return [sources.bundle_path(source)]
     if kind == "desktop-wallpaper":
         return [sources.bundle_path(wallpaper_source(config_id, spec)), spec.get("fit", "fill")]
@@ -1111,6 +1151,31 @@ def readiness_args(check_id: str, spec: dict, platform: str = "macos",
     raise ValueError(f"Readiness check '{check_id}' has unknown check type '{check}'.")
 
 
+def runtime_source(platform: str, spec: dict, configs: dict) -> str:
+    """Resolve target paths independently of the builder's source-root table."""
+    source = effective_source(spec)
+    target = spec.get("runtime_source")
+    path_type = PureWindowsPath if platform == "windows" else PurePosixPath
+    if target is None:
+        share = configs.get("smb.storage", {}).get(platform, {})
+        if platform == "windows":
+            base = PureWindowsPath(share.get("drive_letter", "Z") + ":\\")
+        elif platform == "macos":
+            base = PurePosixPath("/Volumes") / share.get("share", "storage")
+        else:
+            raise ValueError("Set runtime_source to an absolute target path for Linux or WSL")
+        folders = {"documents": "Documents", "scripts": "Prog/Scripts",
+                   "machine-secrets": "Documents/MachineSecrets"}
+        if source["root"] not in folders:
+            raise ValueError("Live resource needs an explicit runtime_source")
+        target = str(base / folders[source["root"]] / sources.relative_path(source["path"]))
+    if (not isinstance(target, str) or not path_type(target).is_absolute() or ".." in path_type(target).parts
+            or _has_control_characters(target) or len(path_type(target).parts) < 2
+            or target.startswith(("\\\\?", "\\\\."))):
+        raise ValueError("Unsafe target runtime_source")
+    return str(path_type(target))
+
+
 def build_execution_plan(
     profile_id: str,
     platform: str,
@@ -1136,6 +1201,9 @@ def build_execution_plan(
             )
         validate_configuration_spec(platform, config_id, spec)
         kind = spec.get("kind")
+        # Linux uses the existing managed interactive Bash loader.
+        if platform == "linux" and kind == "login-resume":
+            kind = "bash-profile-snippet"
         traits = dict(CONSUMERS.get((platform, kind), {}))
         if kind == "package":
             traits.update(PROVIDER_TRAITS.get((platform, spec["provider"]), {}))
@@ -1160,9 +1228,12 @@ def build_execution_plan(
             "args": [],
             "detail": str(kind),
         }
+        if spec.get("delivery") == "live":
+            node["runtime_source"] = runtime_source(platform, spec, config_defs)
+            node["exclude"] = spec.get("exclude", ["__pycache__", "*.pyc"] if kind == "unison-profiles" else [])
         if "verify" in spec:
             node["verify"] = {key: copy.deepcopy(value) for key, value in spec["verify"].items()
-                              if key in {"command", "files"}}
+                              if key in {"command", "files", "appx_family"}}
         if kind == "package":
             for key in ("provider", "package", "url", "minimum_version"):
                 if key in spec:
@@ -1193,6 +1264,9 @@ def build_execution_plan(
             node["args"] = readiness_args(config_id, spec, platform, config_defs)
         elif node["supported"]:
             node["args"] = consumer_args(platform, config_id, spec, config_defs)
+            if kind == "wsl-distribution":
+                node["make_default"] = spec.get("make_default", False)
+                node["detail"] = f"WSL 2: {spec['distribution']}" + (" (default)" if node["make_default"] else "")
         if kind == "path-item" and platform != "windows":
             loaders = [dep for dep in node["depends_on"]
                        if str(config_defs.get(dep, {}).get(platform, {}).get("kind", "")).endswith("-profile-loader")]
@@ -1212,6 +1286,8 @@ def build_execution_plan(
                                or f"configuration kind '{kind}' has no {platform} consumer")
         nodes[config_id] = node
 
+    if sum(node.get("make_default", False) for node in nodes.values()) > 1:
+        raise ValueError("Only one WSL distribution can be the default.")
     for config_id, node in nodes.items():
         spec = config_defs[config_id][platform]
         if node["kind"] == "pinned-apps" and node["supported"]:
@@ -1402,7 +1478,11 @@ def finish_clear_apps(node: dict, spec: dict, nodes: dict[str, dict]) -> None:
                              f"'{package.rsplit('.', 1)[0]}' depends on it.")
         entries.append({"provider": provider, "package": package})
     protected = {family: list(patterns) for family, patterns in PROTECTED_REMOVALS.items()}
+    # A provider change for a still-selected app is not authorization to
+    # uninstall its previous package (which may own a Linux filesystem).
+    selected = sorted(other["id"] for other in nodes.values() if other["kind"] in {"package", "wsl-distribution"})
     node["args"] = [json.dumps({"remove": entries, "remove_dropped_packages": dropped, "keep": keep,
+                                "selected": selected,
                                 "protected": protected}, separators=(",", ":"))]
     node["detail"] = "OneDrive" + "".join(f", {item}" for item in remove) + (
         ", packages dropped from the profile" if dropped else "")
@@ -1676,6 +1756,8 @@ def external_inputs(config_ids, config_defs, platform):
 
 def review_external_inputs(inputs, allow_partial, non_interactive, offline=False):
     while True:
+        if inputs and not offline:
+            CONSOLE.print("Checking external folders: " + ", ".join(sorted(set(inputs.values()))))
         unavailable = set(inputs.values()) if offline else sources.unavailable_roots(ROOT, inputs.values())
         omitted = {key: root for key, root in inputs.items() if root in unavailable}
         if not omitted:
@@ -1707,15 +1789,34 @@ def export_payload(config_id: str, spec: dict, config_ids: list[str], config_def
     return exports.saved_files(ROOT, config_id, spec, before_export)
 
 
+def external_groups(inputs, config_defs, platform, before_export=False):
+    """Resolve build-host mappings locally. All share I/O belongs to the workers."""
+    groups = {}
+    for key, root in inputs.items():
+        spec = config_defs[key][platform]
+        if root not in groups:
+            groups[root] = {"base": str(sources.configured_root(ROOT, root)), "tasks": {}}
+        if "export" in spec:
+            task = {"export_spec": spec, "before_export": before_export}
+        else:
+            source = wallpaper_source(key, spec) if spec.get("kind") == "desktop-wallpaper" else effective_source(spec)
+            task = {"source": source, "bin_script": spec.get("kind") == "bin-script", "entry": spec.get("entry")}
+            if spec.get("exclude"):
+                task["exclude"] = spec["exclude"]
+        groups[root]["tasks"][key] = task
+    return groups
+
+
 def print_export_review(config_ids: list[str], config_defs: dict[str, dict], platform: str,
-                        before_export: bool) -> None:
+                        reviewed: dict) -> None:
     exporting = exports.active(config_ids, config_defs, platform)
+    saved = {key for result in reviewed.values() for key, paths in result["paths"].items() if paths}
     unsaved, secrets = [], []
     for config_id in config_ids:
         spec = config_defs[config_id].get(platform, {})
         if "export" not in spec:
             continue
-        if export_payload(config_id, spec, config_ids, config_defs, platform, before_export):
+        if config_id in saved:
             if exports.holds_secret(spec):
                 secrets.append(config_id)
         elif config_id in exporting or exports.is_required(spec):
@@ -1744,55 +1845,14 @@ def safe_copy_selected_config(
         saved = export_payload(config_id, platform_spec, config_ids or [config_id],
                                config_defs or {config_id: definition}, platform, before_export)
         return [name for item in saved for name in sources.copy_source(ROOT, item, payload)]
-    source_value = platform_spec.get("source")
+    source_value = effective_source(platform_spec)
     if source_value is None and "source" not in platform_spec:
         return []
-    if platform_spec.get("kind") == "bin-script":
-        _, path = sources.resolve_source(ROOT, source_value)
-        entry = platform_spec.get("entry")
-        if entry is not None:
-            sources.relative_path(entry)
-        if path.is_dir():
-            if not entry or not (path / entry).is_file():
-                raise ValueError(f"bin-script '{config_id}' needs an existing entry inside its source directory.")
-            sources.assert_unlinked(path / entry)
-        elif entry:
-            raise ValueError(f"bin-script '{config_id}' entry is only valid for a directory source.")
-    if platform_spec.get("kind") == "ssh-identity":
-        if platform_spec.get("mode", "existing") == "generate":
-            return []
-        source_value = {**source_value, "path": platform_spec.get("source_path", source_value.get("path"))}
-    copied = sources.copy_source(ROOT, source_value, payload)
-    return copied
-
-
-def external_provenance(config_ids: list[str], definitions: dict, platform: str, payload: Path | None = None,
-                        before_export: bool = False) -> list[dict]:
-    roots: dict[str, dict] = {}
-    for config_id in config_ids:
-        spec = definitions[config_id].get(platform, {})
-        selected_sources = [spec.get("source")]
-        if spec.get("kind") == "desktop-wallpaper" and spec.get("image"):
-            selected_sources = [wallpaper_source(config_id, spec)]
-        if "export" in spec:
-            selected_sources = export_payload(config_id, spec, config_ids, definitions, platform, before_export)
-        elif spec.get("kind") == "ssh-identity":
-            if spec.get("mode", "existing") == "generate":
-                continue
-            selected_sources[0] = {**selected_sources[0],
-                                   "path": spec.get("source_path", selected_sources[0].get("path"))}
-        for source in selected_sources:
-            if not isinstance(source, dict) or source.get("type") != "external-file":
-                continue
-            base, _ = sources.resolve_source(ROOT, source)
-            name = source["root"]
-            if name not in roots:
-                revision, state = sources.git_state(base)
-                roots[name] = {"root": name, "revision": revision, "state": state, "files": {}}
-            for local, relative in sources.source_files(ROOT, source):
-                roots[name]["files"][relative] = file_hash(payload / relative if payload else local)
-    return [{**root, "files": [{"path": path, "sha256": digest} for path, digest in sorted(root["files"].items())]}
-            for _, root in sorted(roots.items())]
+    if platform_spec.get("kind") == "ssh-identity" and platform_spec.get("mode") == "generate":
+        return []
+    return sources.copy_source(ROOT, source_value, payload,
+                               bin_script=platform_spec.get("kind") == "bin-script",
+                               entry=platform_spec.get("entry"), exclude=platform_spec.get("exclude", ()))
 
 
 def source_revision() -> tuple[str | None, str]:
@@ -1810,14 +1870,6 @@ def source_revision() -> tuple[str | None, str]:
         return revision, "dirty" if changes.strip() else "clean"
     except (OSError, subprocess.CalledProcessError):
         return None, "git-metadata-unavailable"
-
-
-def file_hash(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def commit_distribution(
@@ -1879,8 +1931,10 @@ def copy_bundle_sources(
     config_sources: dict[str, list[str]] | None = None,
     before_export: bool = False,
     omitted: dict[str, str] | None = None,
+    staged_external: dict[str, list[str]] | None = None,
 ) -> list[str]:
     omitted = omitted or {}
+    vendor_extfd.stage(payload)
     for directory in ("catalog", "profiles", "platforms", "schemas", "docs"):
         (payload / directory).mkdir(parents=True, exist_ok=True)
     platform_output = payload / "platforms" / platform
@@ -1932,6 +1986,9 @@ Target: `{platform}`
 
 This archive contains an expanded configuration bundle for the selected profile.
 Review the profile, `BUILD-MANIFEST.json` and `execution-plan.json` before running it.
+See `docs/specs/extfd.md` for the one-time laptop migration before first apply,
+the approved Linux release, and standalone updates. `docs/features/external-files.md`
+lists cache locations and commands.
 
 The bundle directory is intended to be installed as `~/mcfg` on Unix-like
 systems and as `mcfg` in the user profile on Windows; run the commands below
@@ -1970,6 +2027,10 @@ prerequisites are satisfied; everything else is reported, never upgraded or remo
     shutil.copy2(profile_path, payload / "profiles" / f"{profile_id}.json")
     shutil.copy2(ROOT / "schemas" / "profile.schema.json", payload / "schemas")
     shutil.copy2(ROOT / "docs" / "architecture.md", payload / "docs")
+    for guide in ("specs/extfd.md", "features/external-files.md", "specs/export.md"):
+        target = payload / "docs" / guide
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / "docs" / guide, target)
     platform_guide = ROOT / "docs" / f"{platform}-bootstrap.md"
     if platform_guide.is_file():
         shutil.copy2(platform_guide, payload / "docs")
@@ -1979,7 +2040,9 @@ prerequisites are satisfied; everything else is reported, never upgraded or remo
     shutil.copytree(
         ROOT / "platforms" / platform, platform_output, dirs_exist_ok=True,
         ignore=shutil.ignore_patterns(
-            "bootstrap.sh", "configuremachine.sh", "configuremachine.ps1", "__pycache__", "*.pyc"
+            "bootstrap.sh", "configuremachine.sh", "configuremachine.ps1", "__pycache__", "*.pyc",
+            # Never stage a leftover copy of the retired Windows Script Host launcher.
+            "Start-WireGuardEndpointNotifier.js",
         ),
     )
     shutil.copytree(
@@ -1992,6 +2055,12 @@ prerequisites are satisfied; everything else is reported, never upgraded or remo
     copied_config_files: list[str] = []
     for config_id in selected_configs:
         if config_id in omitted:
+            continue
+        if config_id == "extfd.command":
+            copied_config_files.extend((vendor_extfd.RUNTIME / name).as_posix() for name in vendor_extfd.FILES)
+            continue
+        if staged_external is not None and config_id in staged_external:
+            copied_config_files.extend(staged_external[config_id])
             continue
         if isinstance(config_defs[config_id].get(platform), dict):
             copied_config_files.extend(
@@ -2018,6 +2087,9 @@ prerequisites are satisfied; everything else is reported, never upgraded or remo
             generated = payload / member["source"]
             generated.parent.mkdir(parents=True, exist_ok=True)
             generated.write_text(member["content"], encoding="utf-8", newline="\n")
+    plan["extfd_version"] = vendor_extfd.VERSION
+    plan["complete_selection"] = not (omitted or profile_data.get("partial_profile")
+                                      or profile_data.get("test_profile_for"))
     write_execution_plan(payload, plan)
     return copied_config_files
 
@@ -2647,14 +2719,17 @@ def main() -> int:
             profile_id, platform, config_ids, config_defs, config_sources, identity.get("hostname"))
         CONSOLE.print(build_readiness_table(review_plan))
         CONSOLE.print(build_stage_table(review_plan))
-        omitted = review_external_inputs(external_inputs(config_ids, config_defs, platform),
-                                         args.allow_partial, args.non_interactive, offline=args.offline)
+        inputs = external_inputs(config_ids, config_defs, platform)
+        omitted = review_external_inputs(inputs, args.allow_partial, args.non_interactive, offline=args.offline)
         if omitted is None:
             CONSOLE.print("Build cancelled. No outputs changed.")
             return 1
         available = [key for key in config_ids if key not in omitted]
-        print_export_review(available, config_defs, platform, args.before_export)
-        external_review = external_provenance(available, config_defs, platform, before_export=args.before_export)
+        groups = external_groups({k: v for k, v in inputs.items() if k not in omitted},
+                                 config_defs, platform, args.before_export)
+        reviewed = external.run(groups, CONSOLE.print)
+        print_export_review(available, config_defs, platform, reviewed)
+        external_review = external.provenance(reviewed)
         if external_review:
             table = Table(title="External payload review")
             table.add_column("Root / bundle file")
@@ -2672,11 +2747,13 @@ def main() -> int:
         payload = stage_parent / "payload"
         payload.mkdir()
         try:
+            staged = external.run(groups, CONSOLE.print, payload=payload, approved=reviewed)
             copied_config_files = copy_bundle_sources(
                 payload, profile_id, profile_path, platform, config_ids, config_defs,
                 config_sources,
                 args.before_export,
                 omitted,
+                {key: paths for result in staged.values() for key, paths in result["paths"].items()},
             )
             hashed_files = []
             for path in sorted(item for item in payload.rglob("*") if item.is_file()):
@@ -2684,11 +2761,13 @@ def main() -> int:
                     "path": path.relative_to(payload).as_posix(),
                     "sha256": file_hash(path),
                 })
+            external.verify_staged(external_review, hashed_files)
             revision, tree_state = source_revision()
             manifest = {
                 "schema_version": 1,
                 "profile": profile_id,
                 "version": version,
+                "extfd_version": vendor_extfd.VERSION,
                 "platform": platform,
                 "architecture": architecture,
                 "configurations": config_ids,
@@ -2696,7 +2775,7 @@ def main() -> int:
                 "source_revision": revision,
                 "source_tree_state": tree_state,
                 "build_machine": socket.gethostname(),
-                "external_sources": external_provenance(available, config_defs, platform, payload, args.before_export),
+                "external_sources": external_review,
                 "partial": bool(omitted),
                 "offline": args.offline,
                 "omitted_payloads": omitted,

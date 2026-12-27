@@ -43,7 +43,7 @@ def load_plan(path: Path) -> dict:
             raise PlanError(f"Execution plan has an invalid section on {node['id']}.")
         for trait in ("interactive", "refresh_on_apply", "advisory", "live_testable",
                       "reapply_on_failed", "replace_on_drift", "supported",
-                      "asks", "session", "export_only", "elevated_install"):
+                      "asks", "session", "export_only", "elevated_install", "make_default"):
             if trait in node and not isinstance(node[trait], bool):
                 raise PlanError(f"Execution plan has an invalid {trait} trait on {node['id']}.")
         if "install_timeout_minutes" in node and (

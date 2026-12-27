@@ -31,6 +31,7 @@ def assign_stages(nodes: dict) -> dict:
     sessions = {key for key, node in nodes.items() if node.get("session")}
     readers = {key for key, dependencies in requires.items() if sessions & set(dependencies)}
     early = sessions | readers | {key for key, node in nodes.items() if node.get("asks")}
+    early |= {key for key in nodes if key in ("mcfg.command", "mcfg.auto-resume")}
     early |= _walk(early, requires)
     after_sign_in = sessions | _walk(sessions, dependents)
     return {key: UNATTENDED if key not in early else SESSION if key in after_sign_in else PREPARE

@@ -14,6 +14,9 @@ consumer, never for the MachineConfigs runner as a whole. Interactive runs may
 prompt through sudo; non-interactive runs use `sudo -n` and report unavailable
 authorization. An already-root invocation runs the operation directly.
 Ordinary Linux configurations remain unprivileged.
+The [approved Linux release](extfd.md#linux-approval) supplies the privileged
+consumer and pinned content. A missing release or a mismatched manifest blocks
+the operation. Privileged app activation and item import use the same boundary.
 
 The 1Password session belongs to the operator process. `read_item_json` fetches
 a complete item in that context and keeps it in memory.
@@ -25,17 +28,19 @@ secret-bearing operations.
 
 Linux `managed-file` requires an external-file source, an absolute destination,
 root ownership, and a four-digit octal mode (default `0644`; group/other write
-bits are refused). The consumer records a
-SHA-256 beside the destination, backs up replaced content, and refuses
-unconsented drift. `replace` is only issued after the execution engine obtains
-operator consent. Hashes and file permissions are verified read-only during
-audit.
+bits are refused). extfd manages snapshots, baselines and verified backups
+in system scope. Conflicting writes need consent bound to the inspected
+content and metadata. Audit checks bytes and metadata read-only.
 
 ## systemd units
 
 `systemd-units` receives a bundled directory and explicit unit filename list.
 It installs units under `/etc/systemd/system` and reloads systemd after file
-changes. It does not change enablement or running state.
+changes. A signed activation receipt records the set of deployed generations
+and revisions after successful reload. Missing receipts are pending during
+audit; apply retries interrupted or failed reloads. A current receipt avoids
+reloading unchanged units and drop-ins. File deployment does not change
+enablement or running state.
 
 `managed-directory` requires a safe absolute Linux path and root:root ownership.
 It creates missing directories using the declared mode and never removes

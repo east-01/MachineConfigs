@@ -34,6 +34,7 @@
     "wireguard"
   ],
   "configuration_includes": [
+    "agents.configs",
     "export.store",
     "package.paintdotnet",
     "smb.storage",

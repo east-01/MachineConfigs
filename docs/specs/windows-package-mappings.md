@@ -1,5 +1,7 @@
 # Windows package-manager mappings
 
+**2026-12-25, Windows 11:** `winget show --id Roblox.Roblox --exact --source winget` identified a portable installer, and this machine had just that installer. The `msstore` source did not resolve the game. Use the [Roblox - Windows Store listing](https://apps.microsoft.com/detail/9pmf91n3lz3m) and verify its current-user package family from [Microsoft's catalog](https://displaycatalog.mp.microsoft.com/v7.0/products?bigIds=9PMF91N3LZ3M&market=US&languages=en-us). The old Store app has a different family. For [Ubuntu](windows-target.md#wsl), `wsl --list --online` and [Microsoft's distribution catalog](https://github.com/microsoft/WSL/blob/master/distributions/DistributionInfo.json) identify `Ubuntu` as the standard image. The separate WinGet app alone did not register a distribution.
+
 Unison added/rechecked 2026-12-13: `winget show --id bcpierce00.unison --exact
 --source winget` reports 2.54.0, portable zip, publisher Benjamin Pierce.
 No installation performed; see [Unison design/test record](unison.md).
@@ -62,9 +64,10 @@ New on 2026-12-16 (`winget search`/`show` on Ethan-Desktop): `chatgpt-classic`, 
 | `onepassword` | `winget` | `AgileBits.1Password` |
 | `onepassword-cli` | `winget` | `AgileBits.1Password.CLI` |
 | `opencode` | `winget` | `Anomaly.OpenCode.Desktop` |
+| `opencode-cli` | `winget` | `Anomaly.OpenCode` |
 | `prism-launcher` | `winget` | `PrismLauncher.PrismLauncher` |
 | `python-3.13` | `winget` | `Python.Python.3.13` |
-| `roblox` | `winget` | `Roblox.Roblox` |
+| `roblox` | Manual Store install, automatic registration check | `9PMF91N3LZ3M` |
 | `signalrgb` | `winget` | `WhirlwindFX.SignalRgb` |
 | `spotify` | `winget-msstore` | `9NCBCSZSJRSB` |
 | `steam` | `winget` | `Valve.Steam` |
@@ -78,7 +81,17 @@ New on 2026-12-16 (`winget search`/`show` on Ethan-Desktop): `chatgpt-classic`, 
 | `vscode` | `winget` | `Microsoft.VisualStudioCode` |
 | `wireguard` | `winget` | `WireGuard.WireGuard` |
 | `wireshark` | `winget` | `WiresharkFoundation.Wireshark` |
-| `wsl-ubuntu` | `winget` | `Canonical.Ubuntu.2404` |
+| `wsl-ubuntu` | `wsl-distribution` | `Ubuntu` |
+
+## OpenCode CLI
+
+2026-12-25: `dev` selects `package.opencode-cli` on Desktop, Laptop, Mini, WinVM and Mack. OpenCode Desktop keeps its own ID, pins and manual confirmation. The CLI requires both package registration and a successful `opencode --version`. Account setup is outside the installer.
+
+[OpenCode's installation guide](https://opencode.ai/docs/) lists standalone Windows binaries and says Windows package managers are unsupported. We use the community WinGet mapping for unattended installation. `winget show --id Anomaly.OpenCode --exact --source winget` and the [2.6.7 manifest](https://github.com/microsoft/winget-pkgs/blob/master/manifests/a/Anomaly/OpenCode/2.6.7/Anomaly.OpenCode.installer.yaml) identify the upstream release archive, its checksum, the portable `opencode.exe` and the `opencode` command. No elevation is requested.
+
+The [Homebrew core formula](https://formulae.brew.sh/api/formula/opencode.json) provides the `opencode` executable and bottles for Apple silicon and Linux (2.5.1 at review). This keeps `dev` available on Linux without adding it to either server profile.
+
+Validation on Windows 11 x64: 139 builder, Windows, unattended catalog, migration and partial-build tests passed. The validator accepted 132 configurations. All seven profile plans matched the intended selections. A live read-only laptop probe reported the CLI missing alongside an installed desktop app. No live installations or macOS/Linux runs were performed.
 
 ## Chocolatey Community Repository
 

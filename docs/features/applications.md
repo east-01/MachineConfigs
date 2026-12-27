@@ -4,6 +4,8 @@ Select individual `package.*` IDs or a group below. Packages have no profile ove
 
 **Manual** means follow the installer link in the catalog. **APT** installs only the explicitly selected missing package with sudo; it does not update package indexes or upgrade installed packages. If the package is unavailable in the configured apt sources, it is reported unresolved. **Store** uses WinGet's Microsoft Store source. **—** means there is no catalog route for that OS. See [app pinning](desktop-and-system.md#app-pins) for launch targets.
 
+For packages without an automated runtime check, use [mcfg verify](mcfg.md#verify-packages-by-hand) after installation. Confirmations survive bundle updates. Apply rechecks package-manager registrations and trusts your confirmation for manual installers without an automated check, such as Wizard101.
+
 On Linux, `package.onepassword-cli` configures 1Password's official signed APT
 repository and installs only `1password-cli`. It requires network access and
 sudo; it does not upgrade other packages.
@@ -61,14 +63,17 @@ See [access and networking](access-and-networking.md) and [file sync](file-sync.
 | `package.helm` | WinGet | Homebrew | Homebrew |
 | `package.java-17` | WinGet | Manual | APT |
 | `package.node-24` | WinGet | Homebrew | Homebrew |
+| `package.opencode-cli` | WinGet (community package) | Homebrew | Homebrew |
 | `package.python-3.13` | WinGet | Homebrew | Homebrew |
 | `package.strawberry-perl` | WinGet | — | — |
 | `package.uv` | WinGet | Homebrew | Homebrew |
 | `package.visual-studio-build-tools` | WinGet | — | — |
 | `package.vscode` | WinGet | Homebrew | Manual |
 | `package.windows-terminal` | WinGet | — | — |
-| `package.wsl-ubuntu` | WinGet | — | — |
+| `package.wsl-ubuntu` | Installs `Ubuntu` on [WSL 2](../specs/windows-target.md#wsl) and keeps it as the current user's default distribution. Run `wsl` once to create your Linux account. | — | — |
 | `package.xcode` | — | Manual | — |
+
+Select `dev` or `package.opencode-cli` for the OpenCode terminal client. MachineConfigs checks the package registration and runs `opencode --version`. Run `opencode` in a project to get started. Provider sign-in stays manual. The [Windows package mapping](../specs/windows-package-mappings.md#opencode-cli) uses the upstream binary.
 
 ## Creative and engineering
 
@@ -90,7 +95,7 @@ See [access and networking](access-and-networking.md) and [file sync](file-sync.
 | `package.epic-games-launcher` | WinGet | Manual | Manual |
 | `package.minecraft-launcher` | WinGet | Manual | Manual |
 | `package.prism-launcher` | WinGet | Homebrew | APT |
-| `package.roblox` | WinGet (manual verification) | Manual | — |
+| `package.roblox` | Click Install in [Roblox - Windows](https://apps.microsoft.com/detail/9pmf91n3lz3m). MachineConfigs checks the Store app registration automatically. | Manual | — |
 | `package.steam` | WinGet | Homebrew | APT |
 | `package.ubisoft-connect` | WinGet | — | — |
 | `package.wizard101` | Manual | Manual | — |
@@ -113,11 +118,11 @@ Expanded groups are separate selections; select the base group too if you want b
 
 | Group | Includes |
 |---|---|
-| `ai-assistants` | ChatGPT Classic and OpenCode |
+| `ai-assistants` | ChatGPT Classic and OpenCode Desktop |
 | `chat-media` | Discord and Spotify |
 | `core` | 1Password, its CLI, Firefox, and LocalSend |
 | `core-expanded` | Obsidian |
-| `dev` | Git, VS Code, Node.js 24, Python 3.13, and uv |
+| `dev` | Git, VS Code, Node.js 24, OpenCode CLI, Python 3.13, and uv |
 | `dev-expanded` | AWS CLI, Docker Desktop, Helm, CMake, Java 17, and .NET SDK 8 |
 | `win-dev` | Visual Studio Build Tools, WSL Ubuntu, Unity Hub, MiKTeX, and Strawberry Perl |
 | `win-essentials` | Chocolatey |

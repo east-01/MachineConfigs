@@ -11,7 +11,6 @@ param(
 . (Join-Path $PSScriptRoot 'managed-files.ps1')
 trap { Stop-Consumer 1 "Could not process ${ConfigId}: $($_.Exception.Message)" }
 
-$header = '# Managed by MachineConfigs; edit the source payload instead.'
 $include = 'Include ~/.ssh/config.d/*.conf'
 $begin = '# BEGIN MachineConfigs managed SSH include'
 $end = '# END MachineConfigs managed SSH include'
@@ -19,7 +18,6 @@ $config = Join-Path $SshDirectory 'config'
 $fragmentDirectory = Join-Path $SshDirectory 'config.d'
 $fragment = Join-Path $fragmentDirectory 'machineconfigs-extended.conf'
 if (-not (Test-Path -LiteralPath $Source -PathType Leaf)) { Stop-Consumer 4 'Unresolved: SSH config source is missing.' }
-$desired = $header + "`n" + [IO.File]::ReadAllText($Source)
 Assert-SafeDirectory $fragmentDirectory
 Assert-SafeFile $config
 
@@ -42,7 +40,8 @@ if ($beginCount -ne 0 -or $endCount -ne 0) {
     }
 }
 
-Set-ManagedFile $Mode $fragment ([Text.Encoding]::UTF8.GetBytes($desired))
+# The runner preflights this user-owned Include block before extfd installs
+# the complete fragment. Never rewrite the fragment from this hook.
 
 if ($Mode -eq 'verify') {
     if (-not $included) { Stop-Consumer 4 'Missing: ~/.ssh/config does not include the managed fragment.' }

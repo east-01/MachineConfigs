@@ -1,0 +1,34 @@
+configurations:
+  agents.configs:
+    common:
+      delivery: live
+      exclude: [.git, .gitignore, .gitattributes, .gitmodules, __pycache__, '*.pyc', '*.tmp', '*.swp', '*.swo', '*~', '.#*', '.DS_Store', Thumbs.db]
+    windows:
+      kind: external-directory
+      source: {type: external-file, root: documents, path: AgentConfigs}
+      requires: [extfd.command]
+    macos:
+      kind: external-directory
+      source: {type: external-file, root: documents, path: AgentConfigs}
+      requires: [extfd.command]
+    linux:
+      kind: external-directory
+      source: {type: external-file, root: documents, path: AgentConfigs}
+      requires: [extfd.command]
+  extfd.command:
+    common:
+      command: extfd
+      interpreter: python
+      entry: extfd.py
+    windows:
+      kind: bin-script
+      source: {type: repo-file, path: shared/extfd}
+      requires: [path.machineconfigs-bin]
+    macos:
+      kind: bin-script
+      source: {type: repo-file, path: shared/extfd}
+      requires: [path.machineconfigs-bin]
+    linux:
+      kind: bin-script
+      source: {type: repo-file, path: shared/extfd}
+      requires: [path.machineconfigs-bin]

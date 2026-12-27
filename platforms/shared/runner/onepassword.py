@@ -1,4 +1,4 @@
-"""1Password CLI session handling shared by the macOS and Windows adapters."""
+"""1Password CLI session handling for the platform adapters."""
 from __future__ import annotations
 
 import getpass
@@ -79,10 +79,18 @@ class OnePasswordSession:
         )
         if code != 0:
             return None, "could not retrieve the 1Password item; check sign-in and item access"
+        def unique(pairs):
+            data = dict(pairs)
+            if len(data) != len(pairs):
+                raise ValueError("duplicate JSON field")
+            return data
+
         try:
-            parsed = json.loads(stdout)
-        except (TypeError, ValueError):
+            parsed = json.loads(stdout, object_pairs_hook=unique)
+        except (TypeError, ValueError, RecursionError):
             return None, "1Password returned invalid item JSON"
+        if "\ufffd" in stdout:
+            return None, "1Password returned invalid item encoding"
         if not isinstance(parsed, dict):
             return None, "1Password returned an unexpected item"
         return stdout, None

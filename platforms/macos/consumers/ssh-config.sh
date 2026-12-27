@@ -27,15 +27,11 @@ if [ -f "$CONFIG" ]; then
   elif tr -d '\r' < "$CONFIG" | grep -Fqx "$INCLUDE"; then INCLUDED=true
   fi
 fi
-EXPECTED="$(mktemp "${TMPDIR:-/tmp}/mcfg-ssh.XXXXXX")"
-trap 'rm -f "$EXPECTED"' EXIT
-{ echo '# Managed by MachineConfigs; edit the source payload instead.'; cat "$SOURCE"; } > "$EXPECTED"
 if [ "$MODE" = verify ]; then
-  mf_state "$FRAGMENT" "$EXPECTED" || exit $?
   $INCLUDED || { echo "Missing: SSH Include block." >&2; exit 4; }
   exit 0
 fi
-mf_install "$MODE" "$FRAGMENT" "$EXPECTED" || exit $?
+# The complete fragment has been verified by extfd before hook installation.
 chmod 700 "$SSH_DIR" "$FRAGMENT_DIR"
 if ! $INCLUDED; then
   TEMP="$(mktemp "$SSH_DIR/.config.XXXXXX")"

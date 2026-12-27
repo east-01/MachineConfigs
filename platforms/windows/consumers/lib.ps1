@@ -133,8 +133,31 @@ function Protect-ServerKeyFile([string]$Path) {
     if ($LASTEXITCODE -ne 0) { throw "could not set permissions on $Path (icacls exit $LASTEXITCODE)." }
 }
 
-# Read one 1Password value. stdout only; op's own error text goes to the terminal.
+# Ask the same runner process that signed in. Requests occur only after the
+# consumer's live gates; neither pipe replaces the terminal used by Read-Host.
+$script:OpReader = $null
+$script:OpWriter = $null
 function Read-OpValue([string]$Reference, [string]$What) {
+    if ($env:MCFG_OP_REQUEST) {
+        try {
+            if (-not $script:OpReader) {
+                $outPipe = [IO.Pipes.AnonymousPipeClientStream]::new([IO.Pipes.PipeDirection]::Out, $env:MCFG_OP_REQUEST)
+                $inPipe = [IO.Pipes.AnonymousPipeClientStream]::new([IO.Pipes.PipeDirection]::In, $env:MCFG_OP_REPLY)
+                $script:OpWriter = [IO.StreamWriter]::new($outPipe, [Text.Encoding]::ASCII)
+                $script:OpReader = [IO.StreamReader]::new($inPipe, [Text.Encoding]::ASCII)
+            }
+            $script:OpWriter.WriteLine([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Reference)))
+            $script:OpWriter.Flush()
+            $line = $script:OpReader.ReadLine()
+            if ($null -eq $line) { throw 'closed' }
+            $value = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($line))
+        } catch {
+            Stop-Consumer 4 "Unresolved: could not retrieve $What from 1Password; check sign-in and item access."
+        }
+        if (-not $value.Trim()) { Stop-Consumer 4 "Unresolved: $What in 1Password is empty." }
+        return $value
+    }
+    # Standalone consumer invocations have no runner.
     if (-not (Get-Command op -ErrorAction SilentlyContinue)) { Stop-Consumer 4 'Unresolved: 1Password CLI (op) is not installed.' }
     $value = (& op read $Reference) -join "`n"
     if ($LASTEXITCODE -ne 0) { Stop-Consumer 4 "Unresolved: could not retrieve $What from 1Password; check sign-in and item access." }
@@ -235,6 +258,10 @@ function Invoke-TimedProgram([string]$FilePath, [string]$Arguments, [int]$Second
 }
 
 function Stop-WithResult([hashtable]$Result) {
+    # Preserve the helper's package outcome across the stdout/stderr bridge.
+    if ($Result.Code -eq 0 -and $Result.Message -in @('already installed', 'installed; restart Windows to finish', 'removed; restart Windows to finish')) {
+        [Console]::Error.WriteLine("MCFG package: $($Result.Message)")
+    }
     $prefix = switch ($Result.Code) { 0 { '' } 5 { 'Drift: ' } 6 { 'Skipped: ' } default { 'Unresolved: ' } }
     Stop-Consumer $Result.Code ($prefix + $Result.Message)
 }

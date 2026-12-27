@@ -2,6 +2,8 @@
 
 | Area | What you can configure |
 |---|---|
+| [mcfg](mcfg.md) | Installed command, saved progress, full validation and login recovery |
+| [External files](external-files.md) | extfd standalone updates, AgentConfigs cache, laptop migration |
 | [Applications](applications.md) | Packages and app groups by platform |
 | [Desktop and system](desktop-and-system.md) | App pins, power settings, app removal (including OneDrive), and WSL |
 | [Shells and scripts](shells-and-scripts.md) | Shell profiles, PATH, and managed commands |
@@ -12,6 +14,8 @@
 ## Select features in a machine profile
 
 For [bundle delivery](../specs/distribution-pipeline.md#post-build-delivery-prompt), choose USB, SCP, or LOCAL. LOCAL (`l` or `-Delivery local`) installs the matching profile's bundle under the current user's `~/mcfg` without applying it.
+
+The builder shows which configurations it is reviewing or copying from external folders. It updates progress every five seconds during longer waits. If a configuration takes over a minute in either phase, check the share and retry. If files change after approval, review them again in a new build. [External file checks](../specs/distribution-pipeline.md#external-payloads)
 
 Use `-Offline` (`--offline`) to skip all external payloads without checking mapped drives. To include reachable sources, choose `partial` at the prompt or use `-AllowPartial` (`--allow-partial`). Independent configurations can still run. Reconnect and rebuild to supply [missing payloads](../specs/distribution-pipeline.md#partial-builds) before reinstalling a machine.
 

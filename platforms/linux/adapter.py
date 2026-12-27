@@ -3,8 +3,10 @@ from __future__ import annotations
 
 from pathlib import Path
 import json
+import hashlib
 import os
 import re
+import stat
 import shutil
 import subprocess
 import sys
@@ -200,39 +202,70 @@ class LinuxAdapter(OnePasswordSession, Adapter):
 
     def _argv(self, mode: str, node: dict) -> Optional[List[str]]:
         kind = node.get("kind")
-        if kind in {"path-item", "bin-script"}:
-            return self.script_argv(mode, node)
-        if kind in {"managed-file", "managed-directory", "systemd-units",
-                    "systemd-dropins", "systemd-unit-state"}:
-            args = list(node.get("args", []))
-            if args and kind != "systemd-unit-state":
-                args[0] = self.bundle_path(args[0])
-            return [sys.executable, self.system_config, mode, kind, *args]
-        if kind not in {"bash-profile-snippet", "bash-profile-loader"}:
+        if kind == "systemd-unit-state":
+            if mode == "apply":
+                return self.approved_command(node, mode)
+            return [sys.executable, self.system_config, mode, kind, *node["args"]]
+        if kind != "bash-profile-loader":
             return None
-        if kind == "bash-profile-snippet":
-            return ["/bin/bash", self.dispatch, mode, kind, node["name"], *node.get("args", [])]
         args: List[str] = []
         for member in node.get("members", []):
             args.extend([member["id"], member["source"], str(member["order"])])
         return ["/bin/bash", self.dispatch, mode, kind, *args]
 
     def probe_configuration(self, node: dict) -> Result:
+        if self.uses_resource(node):
+            return self.deploy_resource(node, False)
         if node.get("kind") == "onepassword-item-import":
             return self._probe_import_state(node)
         if node.get("kind") == "onepassword-secure-files":
             return self._probe_secure_files(node)
         argv = self._argv("verify", node)
-        if argv and node.get("kind") in {"managed-file", "managed-directory", "systemd-units",
-                                         "systemd-dropins"} \
-                and not self.already_elevated():
-            sudo = shutil.which("sudo")
-            if not sudo:
-                return Result(MISSING, "root-scoped verification requires sudo")
-            # Managed hash receipts are root-only; verification remains
-            # non-interactive and read-only rather than weakening their mode.
-            argv = [sudo, "-n", "--", *argv]
         return process.consumer_probe(argv, env=self._consumer_env(node)) if argv else super().probe_configuration(node)
+
+    def approved_command(self, node: dict, mode: str, approval: Optional[str] = None) -> List[str]:
+        """Only a node ID and release binding cross into the fixed protected runtime."""
+        release = Path("/opt/machineconfigs/approved")
+        if sys.platform.startswith("linux"):
+            # Check the boundary *before* requesting sudo. The operator cannot
+            # read beyond the private root; the administrator installs its contents.
+            for path in [*reversed(release.parents), release]:
+                info = path.lstat()
+                if (not stat.S_ISDIR(info.st_mode) or info.st_uid
+                        or info.st_mode & (0o077 if path == release else 0o022)):
+                    raise ValueError("unsafe approved Linux release; administrator review required")
+        digest = hashlib.sha256((self.root / "BUILD-MANIFEST.json").read_bytes()).hexdigest()
+        return ["/usr/bin/python3", "-I", "-S", "-B",
+                "/opt/machineconfigs/approved/platforms/linux/consumers/approved.py",
+                digest, mode, node["id"], approval or "-"]
+
+    def system_resource(self, node: dict, writing: bool, approval: Optional[str]) -> Result:
+        """Keep sudo noninteractive on read-only verification and after authorization."""
+        from runner import resources
+        if not self.already_elevated() and not shutil.which("/usr/bin/sudo"):
+            return Result(MISSING, "root-scoped verification requires sudo")
+        try:
+            argv = self.approved_command(node, "apply" if writing else "verify", approval)
+            if not self.already_elevated():
+                flags = [] if writing and self._interactive else ["-n"]
+                argv = ["/usr/bin/sudo", *flags, "--", *argv]
+            done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=180)
+            if done.returncode == 0:
+                return resources.translate(json.loads(done.stdout))
+        except (ValueError, KeyError, OSError, subprocess.TimeoutExpired):
+            pass
+        return Result(FAILED, "extfd system operation unavailable; verify sudo and the approved Linux release")
+
+    def system_reconcile(self, writing: bool) -> list[str]:
+        """The approved release derives its own complete system ID set."""
+        argv = self.approved_command({"id": "extfd.reconcile"}, "apply" if writing else "verify")
+        if not self.already_elevated():
+            argv = ["/usr/bin/sudo", "-n", "--", *argv]
+        try:
+            done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=180, check=True)
+            return json.loads(done.stdout)["obsolete"]
+        except subprocess.SubprocessError as error:
+            raise ValueError("protected registry unavailable; check the approved release and sudo") from error
 
     def probe_package(self, node: dict) -> Result:
         result = super().probe_package(node)
@@ -265,10 +298,9 @@ class LinuxAdapter(OnePasswordSession, Adapter):
         spec = self._item_import_spec(node)
         if not spec:
             return Result(FAILED, "invalid 1Password import plan")
-        argv = [sys.executable, self.system_config, "verify", "restricted-files",
-                spec["state_directory"], ",".join(spec["state_files"])]
+        argv = self.approved_command(node, "verify")
         if not self.already_elevated():
-            sudo = shutil.which("sudo")
+            sudo = shutil.which("/usr/bin/sudo")
             if not sudo:
                 return Result(MISSING, "cannot verify root-only credential files: sudo is unavailable")
             argv = [sudo, "-n", "--", *argv]
@@ -284,10 +316,9 @@ class LinuxAdapter(OnePasswordSession, Adapter):
         spec = self._secure_files_spec(node)
         if not spec:
             return Result(FAILED, "invalid secure-file import plan")
-        argv = [sys.executable, self.system_config, "verify", "restricted-files",
-                spec["destination"], ",".join(spec["files"].values())]
+        argv = self.approved_command(node, "verify")
         if not self.already_elevated():
-            sudo = shutil.which("sudo")
+            sudo = shutil.which("/usr/bin/sudo")
             if not sudo:
                 return Result(MISSING, "cannot verify root-only secure files: sudo is unavailable")
             argv = [sudo, "-n", "--", *argv]
@@ -296,7 +327,7 @@ class LinuxAdapter(OnePasswordSession, Adapter):
     def _privileged_argv(self, argv: List[str], mode: str) -> Optional[List[str]]:
         if mode == "verify" or self.already_elevated():
             return argv
-        sudo = shutil.which("sudo")
+        sudo = shutil.which("/usr/bin/sudo")
         if not sudo:
             return None
         flags = [] if self._interactive else ["-n"]
@@ -313,7 +344,7 @@ class LinuxAdapter(OnePasswordSession, Adapter):
         if self.already_elevated():
             command = argv
         else:
-            sudo = shutil.which("sudo")
+            sudo = shutil.which("/usr/bin/sudo")
             if not sudo:
                 return Result(SKIPPED, "sudo is required but is not installed")
             auth = [sudo, "-v"] if self._interactive else [sudo, "-n", "-v"]
@@ -349,14 +380,13 @@ class LinuxAdapter(OnePasswordSession, Adapter):
             if not spec:
                 return Result(FAILED, "invalid 1Password import plan")
             return self.run_privileged_with_op_item(
-                [spec["executable"], *spec["arguments"]], spec["vault"], spec["item"])
+                self.approved_command(node, "apply"), spec["vault"], spec["item"])
         if node.get("kind") == "onepassword-secure-files":
             spec = self._secure_files_spec(node)
             if not spec:
                 return Result(FAILED, "invalid secure-file import plan")
             return self.run_privileged_with_op_item(
-                [sys.executable, self.system_config, "apply", "secure-item-files",
-                 spec["destination"], json.dumps(spec["files"], separators=(",", ":"))],
+                self.approved_command(node, "apply"),
                 spec["vault"], spec["item"])
         argv = self._argv("apply", node)
         if not argv:
@@ -370,6 +400,8 @@ class LinuxAdapter(OnePasswordSession, Adapter):
         return process.consumer_apply(argv, env=self._consumer_env(node))
 
     def replace(self, node: dict) -> Optional[Result]:
+        if self.uses_resource(node):
+            return None
         argv = self._argv("replace", node)
         if not argv:
             return None

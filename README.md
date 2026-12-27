@@ -15,9 +15,17 @@ The package-kind migration uses profile/plan schema 2 and report schema 4.
 Rebuild distributions; do not mix old plans with the new runner. Automated
 tests and dry-runs do not replace validation on the target machines.
 
+## Using an installed bundle
+
+After the first apply on Windows or Mack, open a new terminal and run `mcfg status`
+for saved progress or `mcfg audit` for live checks. `mcfg apply` reuses eligible
+successful validations until their inputs or the distribution version change.
+Use `mcfg apply --full` to recheck everything. An interrupted interactive apply
+can resume at sign-in or via `mcfg resume`. See [commands and recovery](docs/features/mcfg.md).
+
 ## First review on Mack
 
-See the machine setup runbooks: [Windows](docs/runbook-windows.md) for the install steps (including what to save before a reset) and [Mac](docs/runbook-mac.md) for the Mack deployment steps. No Linux machine profile exists; Linux bundles support Bash profile snippets only, and applications, SSH, WireGuard, SMB and power settings report UNSUPPORTED.
+See the machine setup runbooks: [Windows](docs/runbook-windows.md) for the install steps (including what to save before a reset) and [Mac](docs/runbook-mac.md) for the Mack deployment steps. The partial Linux profiles for Golth and Talos use the native entry point and save apply progress without installing the command or login hook.
 
 Build the Mack distribution locally. On Windows, the PowerShell wrapper prepares the Python environment:
 

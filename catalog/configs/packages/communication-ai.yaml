@@ -19,7 +19,7 @@ configurations:
       verify:
         files: ['%LOCALAPPDATA%\Discord\Update.exe']
         note: Path seen on Ethan-Desktop, Windows 11 build 26200, on 2026-12-16.
-  # The desktop app; the command-line tool is a separate package (Anomaly.OpenCode).
+  # The desktop app; package.opencode-cli is selected separately through dev.
   package.opencode:
     windows:
       kind: package

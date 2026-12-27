@@ -63,7 +63,7 @@ These steps work for any Windows profile in `profiles/` (for example `winvm` or 
 
 2. **Check the inputs on the build workstation.**
    - Review `profiles/<profile>.json`: its groups, the taskbar and Start order, and the `ssh.identity` mode. Use `generate` for a machine's first install, and `existing` once its key is saved (step 0).
-   - Review the apps `windows.clear-apps` will remove: its `remove` list and `remove_dropped_packages`. Take IDs from the audit's "Unmanaged on this machine" list. See [Clearing apps](specs/clear-apps.md).
+   - Review the apps `windows.clear-apps` will remove: its `remove` list and `remove_dropped_packages`. Use `mcfg audit -v` to list IDs under "Unmanaged on this machine". See [Clearing apps](specs/clear-apps.md).
    - The `MachineConfigs` vault in 1Password has the items the profile uses: `ssh_authorized_keys` (`content`), `smb_storage` (`username`, `password`), `wireguard_server` (`public_key`) and, for `power.remote-shutdown`, `remote_shutdown` (`public_key`).
    - `distpy/source-roots.json` maps this workstation's `scripts` and `machine-secrets` roots, and those folders are reachable (for example, `Z:` is mounted).
 
@@ -91,7 +91,7 @@ These steps work for any Windows profile in `profiles/` (for example `winvm` or 
    ```
 
 6. **Apply, at the machine's desktop.** Pins, the stored SMB credential and the 1Password app's approval need a desktop session. Windows asks for approval (UAC) once per administrator step. Run `-Apply` again after each stop below until nothing is left to do.
-   - After the first run, for example one started over SSH with the command the delivery printed, the desktop has a **Finish MachineConfigs setup** launcher. Sign in and double-click it instead of typing the command below. It stays on the desktop for later runs.
+   - After initial setup, open a new PowerShell window and run [mcfg status](features/mcfg.md). Use `mcfg apply` for remaining desktop work after an SSH run, or `mcfg apply -Full` to revalidate everything.
 
    ```powershell
    powershell -NoProfile -ExecutionPolicy RemoteSigned -File mcfg\configuremachine.ps1 -Profile <profile> -Apply
@@ -103,7 +103,7 @@ These steps work for any Windows profile in `profiles/` (for example `winvm` or 
    - **WireGuard:** the run shows the new client public key. Register it on the server, replacing the machine's old key after a reset, then enter the `10.8.0.x/32` address. Give each machine its own key and address. If you stop here, the next `-Apply` continues with the same key.
    - **SSH identity:** with `generate`, the run creates a key, asks for its passphrase and prints the public key. With `existing`, it imports the saved pair. Either way, `ssh-agent` then asks for the passphrase.
    - **Unison hub:** after a new key, add its public key to the hub's `authorized_keys` (for example `talos`). Your Unison profiles are copied into `%USERPROFILE%\.unison` from the build machine's `Z:\Documents\UnisonProfiles`. Then restore or write `%APPDATA%\unisonw\config.ini` and any other `.prf` files. Unison stays blocked until the hub login works.
-   - **WSL:** the run ends with "Restart Windows, then run apply again". Restart, apply again, then open Ubuntu (it asks for a Linux user name and password) and Docker (it asks you to accept its terms) once.
+   - **WSL:** when prompted, restart and sign in. Setup resumes in a terminal. If needed run `mcfg resume`. After installation run `wsl -d Ubuntu` to create a Linux username and password, then `mcfg apply -Only package.wsl-ubuntu` to verify. Open Docker once to accept its terms.
    - **Applications:** some installers and first launches ask for their own sign-in or license. Accept or skip them, then apply again. Some vendor installers have failed or installed nothing when run over SSH (Unity Hub on winvm); run `-Apply` at the desktop for them.
    - **Pins:** sign out and back in to see the taskbar and Start order. Pins you added yourself stay; remove them by hand.
 

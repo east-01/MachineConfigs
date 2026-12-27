@@ -1,5 +1,7 @@
 """Explicit payload sources and build-host root resolution (never fetch secrets)."""
 import json
+from fnmatch import fnmatchcase
+import os
 import re
 import shutil
 import socket
@@ -76,15 +78,24 @@ def load_roots(repo):
     return data
 
 
-def assert_unlinked(path):
-    """lstat every component, including junctions (also on Python 3.9)."""
-    for part in [path, *path.parents]:
+def reject_link(path, info):
+    if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+        raise ValueError(f"Linked source paths are refused: {path}")
+
+
+def assert_unlinked(path, checked=None):
+    """Check parents first. Share verified parents only within one export pair."""
+    for part in [*reversed(path.parents), path]:
+        if checked is not None and part != path and part in checked:
+            continue
         try:
             info = part.lstat()
         except FileNotFoundError:
-            continue
-        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
-            raise ValueError(f"Linked source paths are refused: {part}")
+            return None
+        reject_link(part, info)
+        if checked is not None and part != path:
+            checked.add(part)
+    return info
 
 
 def configured_root(repo, root):
@@ -139,47 +150,62 @@ def unavailable_roots(repo, names):
         return {name for name, folder in folders.items() if not checks[folder].result()}
 
 
-def resolve_source(repo, source):
-    validate_source(source)
-    if source["type"] not in FILE_TYPES:
-        return None
-    if source["type"] == "repo-file":
-        base = repo / "config"
-    else:
-        base = resolve_root(repo, source)
+def inspect_source(base, source, checked=None):
     path = base.joinpath(*relative_path(source["path"]).parts)
-    assert_unlinked(path.absolute())
-    path.resolve().relative_to(base.resolve())
-    if not path.exists():
-        raise ValueError(f"Source does not exist: {bundle_path(source)}")
-    return base, path
+    info = assert_unlinked(path.absolute(), checked)
+    if info is not None:
+        path.resolve(strict=True).relative_to(base.resolve(strict=True))
+    return path, info
 
 
-def source_files(repo, source):
-    resolved = resolve_source(repo, source)
-    if resolved is None:
-        return []
-    _, path = resolved
+def files_at(base, source, *, bin_script=False, entry=None, exclude=()):
+    """Walk once. Each child has a checked parent; never follow a directory link."""
+    prefix = bundle_path(source)
+    path, info = inspect_source(base, source)
+    if info is None:
+        raise ValueError(f"Source does not exist: {prefix}")
     files = []
-    def walk(item):
-        assert_unlinked(item.absolute())
+
+    def walk(item, metadata, relative):
         if item.name == "__pycache__" or item.name.endswith(".pyc"):
             return
-        if item.is_dir():
-            for child in sorted(item.iterdir()):
-                walk(child)
-        elif item.is_file():
-            files.append(item)
+        if stat.S_ISDIR(metadata.st_mode):
+            # On Windows the directory listing already supplies attributes,
+            # including the reparse-point bit. Avoid per-child SMB path probes.
+            with os.scandir(item) as listing:
+                children = sorted(listing, key=lambda child: child.name)
+            for child in children:
+                if any(fnmatchcase(child.name.casefold(), pattern.casefold()) for pattern in exclude):
+                    continue
+                child_info = child.stat(follow_symlinks=False)
+                reject_link(child.path, child_info)
+                walk(Path(child.path), child_info, relative + "/" + child.name)
+        elif stat.S_ISREG(metadata.st_mode):
+            files.append((item, relative))
         else:
             raise ValueError(f"Source is not a regular file: {item}")
-    walk(path)
-    prefix = bundle_path(source)
-    return [(item, prefix + ("/" + item.relative_to(path).as_posix() if path.is_dir() else ""))
-            for item in files]
+
+    walk(path, info, prefix)
+    if bin_script:
+        if entry is not None:
+            relative_path(entry)
+        if stat.S_ISDIR(info.st_mode):
+            if not entry or not any(local == path / entry for local, _ in files):
+                raise ValueError("bin-script needs an existing entry inside its source directory.")
+        elif entry:
+            raise ValueError("bin-script entry is only valid for a directory source.")
+    return files
 
 
-def copy_source(repo, source, payload):
-    files = source_files(repo, source)
+def source_files(repo, source, **options):
+    validate_source(source)
+    if source["type"] not in FILE_TYPES:
+        return []
+    base = repo / "config" if source["type"] == "repo-file" else resolve_root(repo, source)
+    return files_at(base, source, **options)
+
+
+def copy_files(files, payload):
     for source_path, relative in files:
         destination = payload / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -187,16 +213,28 @@ def copy_source(repo, source, payload):
     return [relative for _, relative in files]
 
 
+def copy_source(repo, source, payload, **options):
+    return copy_files(source_files(repo, source, **options), payload)
+
+
 def git_state(base):
+    # Only an exact checkout is recorded. Avoid asking Git to search every
+    # ancestor of an ordinary network directory.
+    if not (base / ".git").exists():
+        return None, "not-a-git-checkout"
+
+    def git(*args):
+        return subprocess.run(["git", "--no-optional-locks", "-C", str(base), *args],
+                              check=True, capture_output=True, text=True, timeout=15).stdout
+
     try:
-        top = subprocess.run(["git", "-C", str(base), "rev-parse", "--show-toplevel"],
-                             check=True, capture_output=True, text=True).stdout.strip()
+        top = git("rev-parse", "--show-toplevel").strip()
         if Path(top).resolve() != base.resolve():
             return None, "not-a-git-checkout"
-        revision = subprocess.run(["git", "-C", str(base), "rev-parse", "HEAD"],
-                                  check=True, capture_output=True, text=True).stdout.strip()
-        dirty = subprocess.run(["git", "-C", str(base), "status", "--porcelain", "--untracked-files=all"],
-                               check=True, capture_output=True, text=True).stdout
+        revision = git("rev-parse", "HEAD").strip()
+        dirty = git("status", "--porcelain", "--untracked-files=all")
         return revision, "dirty" if dirty.strip() else "clean"
+    except subprocess.TimeoutExpired as exc:
+        raise TimeoutError("Git metadata check timed out. Check the share and retry.") from exc
     except (OSError, subprocess.CalledProcessError):
         return None, "not-a-git-checkout"

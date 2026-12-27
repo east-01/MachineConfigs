@@ -191,7 +191,23 @@ class PlanTests(unittest.TestCase):
             plan_text = (payload / "execution-plan.json").read_text(encoding="utf-8")
             self.assertNotIn("PrivateKey", plan_text)
             self.assertIn("wireguard_server", plan_text)  # a reference, never a value
-        self.assertTrue((ROOT / "platforms/windows/wireguard/Install-WireGuardEndpointTask.ps1").is_file())
+
+    def test_windows_bundle_has_direct_notifier_without_script_host_launcher(self):
+        profile_path = FIXTURE_PROFILES / "mini.json"
+        profile = json.loads(profile_path.read_text(encoding="utf-8"))
+        ids, configs, sources = resolve_machine_selections_with_sources(profile)
+        with tempfile.TemporaryDirectory() as temporary:
+            payload = Path(temporary) / "payload"
+            build.copy_bundle_sources(payload, "mini", profile_path, "windows", ids, configs, sources)
+            folder = payload / "platforms/windows/wireguard"
+            self.assertEqual({p.name for p in folder.iterdir()}, {
+                "Install-WireGuardEndpointTask.ps1", "EndpointNotifierTask.ps1",
+                "Set-WireGuardEndpoint.ps1", "Show-WireGuardEndpointStatus.ps1"})
+            installer = (folder / "Install-WireGuardEndpointTask.ps1").read_text(encoding="utf-8")
+            self.assertIn("New-ScheduledTaskAction @loginActionSettings", installer)
+            self.assertIn("-LogonType Interactive -RunLevel Limited", installer)
+            self.assertNotIn("wscript", installer.lower())
+            self.assertNotIn(".js", installer.lower())
 
 
 class FakeTools:
@@ -269,8 +285,9 @@ esac
                               capture_output=True, text=True, timeout=120)
 
 
+# Git Bash may spend a full second starting the fake wg and probe processes.
 SWITCH_ARGS = ["TalosVPN", "vpn.wg.emullen.net", "51821", "192.168.8.10", "149.28.74.138",
-               "10.8.0.10", "20", "1"]
+               "10.8.0.10", "20", "4" if os.name == "nt" else "1"]
 
 
 @unittest.skipUnless(_bash(), "bash is not available")
@@ -724,8 +741,7 @@ class WindowsWiringTests(unittest.TestCase):
         origin = Path(r"Z:\Prog\Scripts\WindowsConfig\WireGuard")
         if not origin.is_dir():
             self.skipTest("origin share is not mounted")
-        for name in ("Set-WireGuardEndpoint.ps1", "Show-WireGuardEndpointStatus.ps1",
-                     "Start-WireGuardEndpointNotifier.js"):
+        for name in ("Set-WireGuardEndpoint.ps1", "Show-WireGuardEndpointStatus.ps1"):
             self.assertEqual((ROOT / "platforms/windows/wireguard" / name).read_bytes(),
                              (origin / name).read_bytes(), name)
 

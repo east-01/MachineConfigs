@@ -78,6 +78,20 @@ class OnePasswordItemTests(unittest.TestCase):
         self.assertIsNone(data)
         self.assertEqual(error, "1Password returned an unexpected item")
 
+    def test_lossy_decoding_cannot_reach_a_credential_file(self):
+        with patch("runner.onepassword.shutil.which", return_value="/usr/bin/op"), \
+                patch("runner.onepassword.process.capture", return_value=(0, '{"value":"\ufffd"}', "")):
+            data, problem = Session().read_item_json("Vault", "Item")
+        self.assertIsNone(data)
+        self.assertIn("encoding", problem)
+
+    def test_duplicate_json_fields_are_rejected_before_forwarding(self):
+        with patch("runner.onepassword.shutil.which", return_value="/usr/bin/op"), \
+                patch("runner.onepassword.process.capture", return_value=(0, '{"key":1,"key":2}', "")):
+            data, problem = Session().read_item_json("Vault", "Item")
+        self.assertIsNone(data)
+        self.assertEqual(problem, "1Password returned invalid item JSON")
+
     def test_privileged_item_is_sent_only_on_consumer_stdin_after_sudo_auth(self):
         adapter = LinuxAdapter.__new__(LinuxAdapter)
         adapter._interactive = True
@@ -113,22 +127,23 @@ class OnePasswordItemTests(unittest.TestCase):
     def test_router_secure_file_consumer_uses_secret_safe_item_delivery(self):
         adapter = LinuxAdapter.__new__(LinuxAdapter)
         adapter.system_config = "/bundle/platforms/linux/consumers/system-config.py"
-        node = {"kind": "onepassword-secure-files", "args": [json.dumps({
+        node = {"id": "serverbackups.router-credentials", "kind": "onepassword-secure-files", "args": [json.dumps({
             "vault": "MachineConfigs", "item": "ServerBackupsRouter",
             "destination": "/etc/serverbackups/router",
             "files": {"private_key": "id_ed25519", "known_hosts": "known_hosts"},
         })]}
-        with patch.object(adapter, "run_privileged_with_op_item",
+        with patch.object(Path, "read_bytes", return_value=b"manifest"), patch.object(adapter, "root", ROOT, create=True), \
+                patch.object(Path, "lstat", return_value=type("Info", (), {"st_mode": 0o40700, "st_uid": 0})), \
+                patch.object(adapter, "run_privileged_with_op_item",
                           return_value=Result("CONVERGED", "secure")) as deliver:
             result = adapter.apply_configuration(node)
         self.assertEqual(result.status, "CONVERGED")
         argv, vault, item = deliver.call_args.args
         self.assertEqual(vault, "MachineConfigs")
         self.assertEqual(item, "ServerBackupsRouter")
-        self.assertEqual(argv[:3], [
-            sys.executable, "/bundle/platforms/linux/consumers/system-config.py", "apply",
-        ])
-        self.assertEqual(argv[3], "secure-item-files")
+        self.assertEqual(argv[:4], ["/usr/bin/python3", "-I", "-S", "-B"])
+        self.assertIn("/opt/machineconfigs/approved/", argv[4])
+        self.assertEqual(argv[-3:], ["apply", node["id"], "-"])
         self.assertNotIn("private_key_value", json.dumps(node))
 
 

@@ -160,6 +160,22 @@ configurations:
       provider: homebrew-formula
       package: node@24
       verify: {command: 'node --version', evidence: 'https://nodejs.org/en/download/package-manager/all'}
+  package.opencode-cli:
+    windows:
+      kind: package
+      provider: winget
+      package: Anomaly.OpenCode
+      verify: {command: 'opencode --version', evidence: 'https://github.com/microsoft/winget-pkgs/tree/master/manifests/a/Anomaly/OpenCode'}
+    macos:
+      kind: package
+      provider: homebrew-formula
+      package: opencode
+      verify: {command: 'opencode --version', evidence: 'https://formulae.brew.sh/formula/opencode'}
+    linux:
+      kind: package
+      provider: homebrew-formula
+      package: opencode
+      verify: {command: 'opencode --version', evidence: 'https://formulae.brew.sh/formula/opencode'}
   package.openssh-client:
     linux:
       kind: package

@@ -30,9 +30,13 @@ configurations:
   package.roblox:
     windows:
       kind: package
-      provider: winget
-      package: Roblox.Roblox
-      # WinGet registration can exist before Roblox provisions a player runtime; verify manually.
+      # The community WinGet entry stages only a portable installer. The Store
+      # game is not available through WinGet's msstore source.
+      provider: manual
+      url: https://apps.microsoft.com/detail/9pmf91n3lz3m
+      verify:
+        appx_family: ROBLOXCorporation.RobloxGDK_55nm5eh3cm0pr
+        evidence: https://displaycatalog.mp.microsoft.com/v7.0/products?bigIds=9PMF91N3LZ3M&market=US&languages=en-us
     macos: {kind: package, provider: manual, url: 'https://www.roblox.com/download'}
   package.steam:
     windows:
@@ -40,7 +44,8 @@ configurations:
       provider: winget
       package: Valve.Steam
       elevated_install: true
-      launch: aumid@Valve.Steam.Client
+      # Get-StartApps, Windows 11 build 26300, 2026-12-27.
+      launch: aumid@{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}\Steam\Steam.exe
       verify:
         files: ['%ProgramFiles(x86)%\Steam\steam.exe']
         note: Path seen on Ethan-Desktop, Windows 11 build 26200, on 2026-12-16.

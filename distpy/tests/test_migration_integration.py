@@ -52,17 +52,20 @@ class MigrationIntegrationTests(unittest.TestCase):
                     (serverbackups / "deploy" / unit_name).write_text("[Unit]\n")
                 secrets = Path(folder) / "machine-secrets" / "sshkeys"
                 secrets.mkdir(parents=True)
-                for key_folder in ("winvm", "desktop"):
+                for key_folder in ("winvm", "desktop", "mini", "laptop"):
                     pair = secrets / key_folder
                     pair.mkdir()
                     (pair / "id_ed25519").write_bytes(b"not-a-real-key-test-fixture")
                     (pair / "id_ed25519.pub").write_text("ssh-ed25519 test-only fixture\n")
                 documents = Path(folder) / "documents"
                 (documents / "UnisonProfiles").mkdir(parents=True)
+                (documents / "AgentConfigs").mkdir()
+                (documents / "AgentConfigs/AGENTS.md").write_text("synthetic\n")
                 (documents / "UnisonProfiles" / "sync.prf").write_text("# test fixture\n")
                 wallpapers = Path(folder) / "wallpapers"
                 wallpapers.mkdir()
                 (wallpapers / "MountainWorld.jpg").write_bytes(b"test fixture")
+                (wallpapers / "SolarSystem.png").write_bytes(b"test fixture")
                 roots = {"schema_version": 1, "machines": {
                     build.socket.gethostname(): {"roots": {
                         "scripts": str(external),
@@ -79,13 +82,15 @@ class MigrationIntegrationTests(unittest.TestCase):
                 plan = json.loads((payload / "execution-plan.json").read_text(encoding="utf-8"))
                 self.assertEqual(plan["schema_version"], 3)
                 self.assertEqual({node["id"] for node in plan["nodes"]}, set(ids))
+                self.assertTrue((payload / "platforms/shared/runner/state.py").is_file())
+                self.assertEqual((payload / "config/shared/mcfg.py").is_file(), "mcfg.command" in ids)
                 seen = set()
                 for node in plan["nodes"]:
                     self.assertNotIn("type", node)
                     self.assertIn(".", node["id"])
                     self.assertNotIn(":", node["id"])
                     self.assertLessEqual(set(node["depends_on"]), seen)
-                    self.assertLessEqual(set(node.get("verify", {})), {"command", "files"})
+                    self.assertLessEqual(set(node.get("verify", {})), {"command", "files", "appx_family"})
                     seen.add(node["id"])
                 for removed in ("apps", "application-groups.yaml", "configuration-groups.yaml",
                                 "verification.yaml", "launch-targets.yaml"):

@@ -275,11 +275,8 @@ From 1Password's documentation ([app integration](https://www.1password.dev/cli/
 - If the session ends during stage 2, for example while the operator registers
   a WireGuard key, the runner asks to sign in again. The operator is still
   there.
-- **Needs validation:** on Windows, app authorization is tied to the process
-  that starts `op`, and 1Password says sub-shells need their own. Each consumer
-  starts `op` from its own PowerShell process, so each reader may show its own
-  approval. All of those fall in stage 2. If they do appear and one approval is
-  wanted, the runner would have to do the reads for the consumers.
+- Windows now uses [runner-owned reads](mcfg-runtime.md#windows-1password) over
+  anonymous pipes, sharing one invoking process throughout stage 2.
 
 ### No install record question
 
@@ -290,10 +287,9 @@ are recorded. Other software is removed only when the profile lists it in
 
 ## Restarts
 
-**Decision (operator, 2026-12-16):** a run that needs a restart (WSL) stops
-there. The report ends with "Restart Windows, then run the **Finish
-MachineConfigs setup** launcher". The launcher already exists. There is no
-automatic sign-in or resume.
+**Decision (2026-12-24):** [checkpoint the run](mcfg-runtime.md) and resume
+after the next interactive sign-in. The operator controls restarts and sign-in.
+`mcfg resume` is the manual fallback.
 
 ## End of the report
 

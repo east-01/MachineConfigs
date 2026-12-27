@@ -10,9 +10,11 @@ RUNNER_ARGS=()
 
 usage() {
   cat <<'EOF'
-Usage: bash configuremachine.sh --profile ID (--dry-run | --audit | --apply | --list)
-                                [--only ID ...] [--json] [--non-interactive]
+Usage: bash configuremachine.sh --profile ID (--dry-run | --audit | --apply [--full] | --verify-manual | --list | --status | --resume | --cancel)
+                                [--only ID ...] [-v | --verbose] [--json] [--non-interactive]
        bash configuremachine.sh --bootstrap
+
+  -v, --verbose      Show unmanaged software in audit, apply and resume reports.
 EOF
 }
 
@@ -52,13 +54,13 @@ if [ -n "$TARGET_HOSTNAME" ] && [ "$(hostname)" != "$TARGET_HOSTNAME" ]; then
   echo "Fatal: profile expects hostname '$TARGET_HOSTNAME'; detected '$(hostname)'." >&2
   exit 4
 fi
-echo "Detected Linux ($actual_arch); profile identity validated."
+echo "Detected Linux ($actual_arch); profile identity validated." >&2
 PYTHON="$(command -v python3 || true)"
 if [ -z "$PYTHON" ] || ! "$PYTHON" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)'; then
   echo "Python 3.9+ is required (for example: sudo apt install python3), then rerun." >&2
   exit 3
 fi
-echo "Bootstrap checks passed."
+echo "Bootstrap checks passed." >&2
 if [ "$BOOTSTRAP" -eq 1 ]; then
   [ "${#RUNNER_ARGS[@]}" -eq 0 ] || { echo "Do not combine --bootstrap with a configuration mode." >&2; exit 2; }
   exit 0

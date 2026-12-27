@@ -1,6 +1,6 @@
 # WireGuard tunnel and endpoint switching
 
-Every installation joins the `TalosVPN` tunnel and keeps it on the best path. This is new in MachineConfigs. It is modelled on the Windows scripts in `Z:\Prog\Scripts\WindowsConfig\WireGuard`, which are a **read-only origin**: they are never edited. Their switcher, notifier and launcher are vendored unchanged into `platforms/windows/wireguard/`. The task installer is vendored with one change, described under Windows. MachineConfigs is the source of truth from here on.
+Every installation joins the `TalosVPN` tunnel and keeps it on the best path. The Windows scripts in `Z:\Prog\Scripts\WindowsConfig\WireGuard` are a **read-only origin**. MachineConfigs maintains the installer and task definitions alongside the vendored switcher and notifier in `platforms/windows/wireguard/`.
 
 ## Catalog and profile data
 
@@ -121,22 +121,22 @@ The TCP 445 check is unchanged.
 
 ## Windows implementation
 
-`platforms/windows/wireguard/` holds the vendored origin files:
-- `Set-WireGuardEndpoint.ps1`, `Show-WireGuardEndpointStatus.ps1` and `Start-WireGuardEndpointNotifier.js` are unchanged. A test checks that they are byte-identical when Z: is mounted.
-- `Install-WireGuardEndpointTask.ps1` has two changes. It lets users read the SYSTEM task, because verify runs unelevated and Windows otherwise hides the task from it. It also takes `-Port`, `-LocalEndpoint`, `-RemoteEndpoint`, `-ProbeAddress`, `-SwitchCooldownSeconds` and `-VerificationSeconds`, and passes them into the SYSTEM task's arguments. The catalog therefore drives every value.
+`Install-WireGuardEndpointTask.ps1` installs two scripts in `%ProgramData%\WireGuardEndpointSwitch`. A test compares both with the origin when Z: is mounted.
 
-Otherwise the installed tasks and files match the origin:
-- a SYSTEM task triggered by NetworkProfile 10000/10001, resume and boot
-- a per-user login-status notifier
-- files in `%ProgramData%\WireGuardEndpointSwitch`
+- The SYSTEM task runs `Set-WireGuardEndpoint.ps1` with catalog settings on NetworkProfile 10000/10001, resume and boot. Users have read access for unelevated verification.
+- The limited interactive task runs `Show-WireGuardEndpointStatus.ps1 -Watch` directly with Windows PowerShell 25 seconds after the runner's user signs in. The tray icon shows the last status and watches for verified changes. The helper obtains the account SID from the runner process, including when UAC uses another account.
+
+**Decision, 2026-12-25:** Defender quarantined `Start-WireGuardEndpointNotifier.js` in build and installation paths. Retire the Windows Script Host launcher and exclude leftover copies from staging. The installer and verifier share `EndpointNotifierTask.ps1` for the expected task action and account checks. The notifier honors the user's PowerShell execution policy. Leave quarantined files alone; no antivirus exception or policy change is part of this migration.
 
 **Verify** (`consumers/wireguard-endpoint-switch.ps1`) is unelevated and read-only. Results:
 - The `WireGuardTunnel$TalosVPN` service is missing → MISSING. The tunnel configuration is a prerequisite and creates it.
 - Either task is missing → MISSING. A task that exists but is hidden from users (an older installer) is also MISSING, with its own message; apply reinstalls it.
 - The switching task runs as a principal other than SYSTEM → DRIFT.
+- The login task has the known legacy launcher action → MISSING, even if the launcher itself is gone. The check compares the task definition without opening the old file.
+- An unexpected login action, user, logon trigger, privilege level or disabled task → DRIFT. Review manually. The installer repeats this check with elevated access before registering tasks.
 - The task arguments differ from the catalog values, or an installed script differs from the bundle by hash → MISSING; apply reinstalls.
 
-**Apply** is one elevated operation (`Start-Process -Verb RunAs`, a UAC prompt) that runs the vendored installer with the catalog values. The configurator itself never runs elevated.
+**Apply** runs the installer through the [approved helper](unattended-apply.md). After delivering the rebuilt bundle, use `mcfg apply -Only wireguard.endpoint-switch` to update the registration. The notifier starts at the next sign-in. Apply does not delete old files, start a watcher in the elevated session or change the active endpoint. Verification checks registration and installed scripts; confirm tray delivery at sign-in separately. If policy blocks the script, keep the policy in place and review the task result with the administrator.
 
 ## Unsupported or manual (reported, never claimed)
 
@@ -184,6 +184,7 @@ Otherwise the installed tasks and files match the origin:
 
 | Date | OS | Ran | Result |
 |---|---|---|---|
+| 2026-12-25 | Windows 11 x64, Windows PowerShell 5.1 and Git Bash | WireGuard, partial builds, builder, unattended, Windows adapter, eight guarded consumer tests including the in-memory login task and legacy migration; catalog validator. A temporary offline laptop build had four verified WireGuard PowerShell files and no JavaScript launcher. Its read-only check identified the installed legacy task. | 219 passed, one POSIX permissions test skipped; validator passed (131 configurations). No elevated install, sign-in or live tray notification tested. |
 | 2026-12-10 | Windows 11 build 26200 (build PC, unelevated, PowerShell 5.1) | Windows tunnel consumer and task visibility: full suite; `verify` against this PC's hidden task (read-only) now says it is hidden instead of absent. The changed installer was not run | 197 tests OK (1 skipped); validator PASS |
 | 2026-12-10 | macOS (Mack) | After the folder fix: tunnel, endpoint switch CONVERGED; no handshake (0 B received) until the operator corrected the client public key in the server's `wg1.conf` | Fixed on the server side |
 | 2026-12-10 | Windows 11 (build venv, Git Bash) | Client-key record: verify match/drift, apply records the key, apply refuses a config key that differs from the record, missing config with a record refuses re-enrollment, snapshot carries `public_key`; full suite | 133 tests OK (1 skipped) |

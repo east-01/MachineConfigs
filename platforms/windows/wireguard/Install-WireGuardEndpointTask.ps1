@@ -1,12 +1,13 @@
 #requires -RunAsAdministrator
 # Vendored from Z:\Prog\Scripts\WindowsConfig\WireGuard (read-only origin).
-# MachineConfigs change: every switcher setting is a parameter, so the catalog
-# (catalog/configs/wireguard.yaml) drives the installed task, and users may
-# read the SYSTEM task, so verification needs no elevation.
+# MachineConfigs supplies catalog settings, allows unelevated verification
+# and starts the desktop notifier directly in the runner's login session.
 [CmdletBinding()]
 param(
     [switch]$Uninstall,
     [string]$TaskName = 'WireGuard Endpoint Auto-Switch',
+    [ValidatePattern('^S-1-[0-9-]+$')]
+    [string]$LoginUserSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value,
     [ValidatePattern('^[A-Za-z0-9_.-]+$')]
     [string]$TunnelName = 'TalosVPN',
     [ValidatePattern('^[A-Za-z0-9.-]+$')]
@@ -29,7 +30,6 @@ $ErrorActionPreference = 'Stop'
 $installRoot = Join-Path $env:ProgramData 'WireGuardEndpointSwitch'
 $installedScript = Join-Path $installRoot 'Set-WireGuardEndpoint.ps1'
 $installedNotifier = Join-Path $installRoot 'Show-WireGuardEndpointStatus.ps1'
-$installedLauncher = Join-Path $installRoot 'Start-WireGuardEndpointNotifier.js'
 $loginTaskName = $TaskName + ' Login Status'
 
 if ($Uninstall) {
@@ -45,10 +45,15 @@ $sourceScript = Join-Path $PSScriptRoot 'Set-WireGuardEndpoint.ps1'
 if (-not (Test-Path -LiteralPath $sourceScript -PathType Leaf)) { throw "Endpoint manager not found: $sourceScript" }
 $sourceNotifier = Join-Path $PSScriptRoot 'Show-WireGuardEndpointStatus.ps1'
 if (-not (Test-Path -LiteralPath $sourceNotifier -PathType Leaf)) { throw "Login notifier not found: $sourceNotifier" }
-$sourceLauncher = Join-Path $PSScriptRoot 'Start-WireGuardEndpointNotifier.js'
-if (-not (Test-Path -LiteralPath $sourceLauncher -PathType Leaf)) { throw "Login notifier launcher not found: $sourceLauncher" }
-$wscript = Join-Path $env:SystemRoot 'System32\wscript.exe'
-if (-not (Test-Path -LiteralPath $wscript -PathType Leaf)) { throw "Windows Script Host not found: $wscript" }
+. (Join-Path $PSScriptRoot 'EndpointNotifierTask.ps1')
+$loginUser = ([Security.Principal.SecurityIdentifier]$LoginUserSid).Translate([Security.Principal.NTAccount]).Value
+$loginActionSettings = Get-NotifierAction $installRoot
+# An existing registration for another user may be invisible to the runner.
+# Recheck with the helper's access before replacing either task.
+$existingLogin = Get-ScheduledTask -TaskPath '\' -ErrorAction Stop | Where-Object { $_.TaskName -eq $loginTaskName }
+if ($existingLogin) {
+    $null = Get-NotifierTaskProblem $existingLogin $installRoot $LoginUserSid
+}
 if (-not (Test-Path -LiteralPath $installRoot)) {
     New-Item -ItemType Directory -Path $installRoot -Force | Out-Null
 }
@@ -70,7 +75,6 @@ foreach ($entry in @(
 Set-Acl -LiteralPath $installRoot -AclObject $directoryAcl
 Copy-Item -LiteralPath $sourceScript -Destination $installedScript -Force
 Copy-Item -LiteralPath $sourceNotifier -Destination $installedNotifier -Force
-Copy-Item -LiteralPath $sourceLauncher -Destination $installedLauncher -Force
 
 $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $arguments = ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -TunnelName "{1}" -EndpointHostname "{2}" ' +
@@ -106,7 +110,7 @@ $xml = @"
 "@
 
 $null = Register-ScheduledTask -TaskName $TaskName -Xml $xml -User 'SYSTEM' -Force -ErrorAction Stop
-$registeredTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
+$registeredTask = Get-ScheduledTask -TaskPath '\' -TaskName $TaskName -ErrorAction Stop
 if ($registeredTask.Principal.UserId -notin @('SYSTEM', 'NT AUTHORITY\SYSTEM', 'S-1-5-18')) {
     throw "Task '$TaskName' registered under unexpected principal '$($registeredTask.Principal.UserId)'."
 }
@@ -118,30 +122,16 @@ $scheduler.Connect()
 $scheduler.GetFolder('\').GetTask($TaskName).SetSecurityDescriptor('D:P(A;;FA;;;BA)(A;;FA;;;SY)(A;;FR;;;AU)', 0)
 
 # The companion task shows the sign-in summary and watches for verified switches in the desktop session.
-$currentIdentity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
-$loginAction = New-ScheduledTaskAction -Execute $wscript -Argument ('//B //E:JScript "{0}"' -f $installedLauncher) -WorkingDirectory $installRoot
-$loginTrigger = New-ScheduledTaskTrigger -AtLogOn -User $currentIdentity.Name
+$loginAction = New-ScheduledTaskAction @loginActionSettings
+$loginTrigger = New-ScheduledTaskTrigger -AtLogOn -User $loginUser
 $loginTrigger.Delay = 'PT25S'
-$loginPrincipal = New-ScheduledTaskPrincipal -UserId $currentIdentity.Name -LogonType Interactive -RunLevel Limited
+$loginPrincipal = New-ScheduledTaskPrincipal -UserId $loginUser -LogonType Interactive -RunLevel Limited
 $loginSettings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
 $null = Register-ScheduledTask -TaskName $loginTaskName -Action $loginAction -Trigger $loginTrigger -Principal $loginPrincipal -Settings $loginSettings -Description 'Shows WireGuard status at sign-in and notifies the signed-in user of verified endpoint switches.' -Force -ErrorAction Stop
-$registeredLoginTask = Get-ScheduledTask -TaskName $loginTaskName -ErrorAction Stop
-try {
-    $registeredUserId = [string]$registeredLoginTask.Principal.UserId
-    if ($registeredUserId -match '^S-\d-') {
-        $registeredUserSid = $registeredUserId
-    }
-    else {
-        $registeredUserSid = (New-Object System.Security.Principal.NTAccount($registeredUserId)).Translate([System.Security.Principal.SecurityIdentifier]).Value
-    }
-}
-catch {
-    throw "Could not resolve login task principal '$($registeredLoginTask.Principal.UserId)' to a Windows account SID: $($_.Exception.Message)"
-}
-if ($registeredUserSid -ne $currentIdentity.User.Value) {
-    throw "Login notification task '$loginTaskName' registered under unexpected principal '$($registeredLoginTask.Principal.UserId)'."
-}
+$registeredLoginTask = Get-ScheduledTask -TaskPath '\' -TaskName $loginTaskName -ErrorAction Stop
+$problem = Get-NotifierTaskProblem $registeredLoginTask $installRoot $LoginUserSid
+if ($problem) { throw "Login notification task '$loginTaskName': $problem" }
 
 Write-Host "Installed/updated headless task '$TaskName' and login status task '$loginTaskName'."
-Write-Host "Managed scripts: $installedScript, $installedNotifier, and $installedLauncher"
+Write-Host "Managed scripts: $installedScript and $installedNotifier"
 Write-Host 'Endpoint switching runs as Local System. The desktop notifier starts at sign-in and watches for verified switches. No active endpoint was changed during installation.'

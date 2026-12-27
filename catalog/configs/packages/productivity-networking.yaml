@@ -20,6 +20,20 @@ configurations:
       launch: app@/Applications/Firefox.app
       verify: {files: ['/Applications/Firefox.app'], evidence: 'https://formulae.brew.sh/cask/firefox'}
     linux: {kind: package, provider: manual, url: 'https://www.firefox.com/download/all/'}
+  package.localsend:
+    windows:
+      kind: package
+      provider: winget
+      package: LocalSend.LocalSend
+      verify:
+        files: ['%LOCALAPPDATA%\Programs\LocalSend\localsend_app.exe']
+        note: User-scope install path from the WinGet manifest; executable name from the upstream Windows installer.
+        evidence: https://github.com/microsoft/winget-pkgs/tree/master/manifests/l/LocalSend/LocalSend
+    macos:
+      kind: package
+      provider: homebrew-cask
+      package: localsend
+      verify: {files: ['/Applications/LocalSend.app'], evidence: 'https://formulae.brew.sh/cask/localsend'}
   package.obsidian:
     windows:
       kind: package
@@ -75,20 +89,6 @@ configurations:
       package: 1password-cli
       requires: [package.gnupg]
       verify: {command: 'op --version', evidence: 'https://developer.1password.com/docs/cli/get-started/'}
-  package.localsend:
-    windows:
-      kind: package
-      provider: winget
-      package: LocalSend.LocalSend
-      verify:
-        files: ['%LOCALAPPDATA%\Programs\LocalSend\localsend_app.exe']
-        note: User-scope install path from the WinGet manifest; executable name from the upstream Windows installer.
-        evidence: https://github.com/microsoft/winget-pkgs/tree/master/manifests/l/LocalSend/LocalSend
-    macos:
-      kind: package
-      provider: homebrew-cask
-      package: localsend
-      verify: {files: ['/Applications/LocalSend.app'], evidence: 'https://formulae.brew.sh/cask/localsend'}
   package.rustdesk:
     windows:
       kind: package
@@ -155,9 +155,9 @@ configurations:
       verify: {command: 'tshark --version', evidence: 'https://www.wireshark.org/docs/man-pages/tshark.html'}
   package.wsl-ubuntu:
     windows:
-      kind: package
-      provider: winget
-      package: Canonical.Ubuntu.2404
+      kind: wsl-distribution
+      distribution: Ubuntu
+      make_default: true
       requires: [windows.wsl]
   package.xcode:
     macos:

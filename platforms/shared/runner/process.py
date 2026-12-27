@@ -7,7 +7,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from .model import FAILED, Result, status_for_exit_code
@@ -110,7 +110,7 @@ _STDERR_TAIL_BYTES = 4096
 
 
 def interactive_tee_stderr(argv: Sequence[str],
-                           env: Optional[Dict[str, str]] = None) -> Tuple[int, str]:
+                           env: Optional[Dict[str, str]] = None, *, channel=None) -> Tuple[int, str]:
     """Like `interactive`, but also remember the tail of stderr.
 
     stdin stays attached to the terminal. Both output streams are forwarded to
@@ -118,9 +118,10 @@ def interactive_tee_stderr(argv: Sequence[str],
     retained, so noisy stdout cannot hide the consumer's failure reason.
     """
     try:
-        child = subprocess.Popen(list(argv), env=_merged(env), stdout=subprocess.PIPE,
-                                 stdin=None if _attended else subprocess.DEVNULL,
-                                 stderr=subprocess.PIPE)
+        with channel if channel else nullcontext({}) as options:
+            child = subprocess.Popen(list(argv), env=_merged(env), stdout=subprocess.PIPE,
+                                     stdin=None if _attended else subprocess.DEVNULL,
+                                     stderr=subprocess.PIPE, **options)
     except FileNotFoundError:
         return 127, f"{argv[0]} is not available"
     except OSError as error:
@@ -226,15 +227,18 @@ def consumer_probe(argv: List[str], env: Optional[Dict[str, str]] = None) -> Res
     return Result(status, last_line(stderr, stdout))
 
 
-def consumer_apply(argv: List[str], env: Optional[Dict[str, str]] = None) -> Result:
+def consumer_apply(argv: List[str], env: Optional[Dict[str, str]] = None, *, channel=None) -> Result:
     """Run a consumer in apply mode with the terminal attached (it may prompt).
 
     On failure the consumer's last stderr line becomes the detail, so the
     report says why (for example which 1Password item could not be read).
     """
-    code, stderr_tail = interactive_tee_stderr(argv, env=env)
+    code, stderr_tail = interactive_tee_stderr(argv, env=env, channel=channel)
     status = status_for_exit_code(code)
     if code == 0:
+        line = last_line(stderr_tail)
+        if line.startswith("MCFG package: "):
+            return Result(status, line.removeprefix("MCFG package: "))
         return Result(status, "applied")
     reason = last_line(stderr_tail)
     return Result(status, f"{reason} (exit {code})" if reason else f"consumer exited {code}")

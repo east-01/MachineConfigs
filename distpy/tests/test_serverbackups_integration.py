@@ -130,6 +130,8 @@ class ServerBackupsPlanTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             temp = Path(temporary)
             external = temp / "external"
+            (external / "AgentConfigs").mkdir(parents=True)
+            (external / "AgentConfigs/AGENTS.md").write_text("fixture")
             (external / "ServerBackups/config").mkdir(parents=True)
             (external / "ServerBackups/deploy").mkdir(parents=True)
             (external / "ServerBackups/serverbackups.py").write_text("# runner fixture\n")
@@ -169,6 +171,8 @@ class ServerBackupsPlanTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             temp = Path(temporary)
             external = temp / "external"
+            (external / "AgentConfigs").mkdir(parents=True)
+            (external / "AgentConfigs/AGENTS.md").write_text("fixture")
             (external / "ServerBackups/config").mkdir(parents=True)
             (external / "ServerBackups/deploy").mkdir(parents=True)
             (external / "ServerBackups/serverbackups.py").write_text("# runner fixture\n")
@@ -195,11 +199,16 @@ class ServerBackupsPlanTests(unittest.TestCase):
                 (external / "ServerBackups/deploy" / name).write_text("[Unit]\n")
             payload = temp / "payload"
             payload.mkdir()
-            with patch.object(sources, "resolve_root", return_value=external):
+            with patch.object(sources, "configured_root", return_value=external):
+                groups = build.external_groups(build.external_inputs(ids, definitions, "linux"), definitions, "linux")
+                reviewed = build.external.run(groups, self.assertTrue)
+                staged = build.external.run(groups, self.assertTrue, payload=payload, approved=reviewed)
                 build.copy_bundle_sources(
                     payload, "golth", profile_path, "linux", ids, definitions, reasons,
+                    staged_external={key: names for group in staged.values()
+                                     for key, names in group["paths"].items()},
                 )
-                provenance = build.external_provenance(ids, definitions, "linux", payload)
+                provenance = build.external.provenance(reviewed)
             for relative in (
                 "external/scripts/ServerBackups/serverbackups.py",
                 "external/scripts/ServerBackups/import_repository.py",

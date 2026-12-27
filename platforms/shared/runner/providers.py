@@ -251,8 +251,10 @@ class WingetProvider(Provider):
 
     def installed_version(self, provider: str, package: str) -> Optional[str]:
         code, stdout, _ = self._list(provider, package)
-        if code != 0:
+        if code & 0xFFFFFFFF == 0x8A150014:
             return None
+        if code:
+            raise ValueError(f"winget list failed for {package} (0x{code & 0xFFFFFFFF:08X})")
         for line in stdout.splitlines():
             # "> 1.2" means winget only knows the version approximately.
             tokens = [token for token in line.split() if token not in ("<", ">")]
@@ -442,7 +444,10 @@ def probe_application(node: dict, providers: Sequence[Provider], platform: str,
             return observation  # The version check already ran this command.
         version = observation.detail
     else:
-        version = provider.installed_version(provider_name, package)
+        try:
+            version = provider.installed_version(provider_name, package)
+        except ValueError as error:
+            return Result(FAILED, str(error))
     if version is None:
         return Result(MISSING, f"not installed ({provider_name}: {package})")
     if files and not found:

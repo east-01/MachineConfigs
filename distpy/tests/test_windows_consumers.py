@@ -4,6 +4,7 @@ Commands that would change the machine are replaced by functions defined in
 the calling scope (functions win over cmdlets). Nothing here is ever elevated.
 """
 import base64
+import hashlib
 import json
 import os
 import shutil
@@ -16,6 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from windows_guard import GUARD, FakeHelper  # noqa: E402
+from extfd_fixture import backups, invoke
 
 ROOT = Path(__file__).resolve().parents[2]
 windows_only = unittest.skipUnless(os.name == "nt" and shutil.which("powershell.exe"), "Windows PowerShell only")
@@ -621,7 +623,10 @@ public static class MachineConfigsWallpaper {
 
     # -- Unison profiles ---------------------------------------------------------
     def unison_profiles(self, mode):
-        return self.consumer("unison-profiles.ps1", f"-Mode {mode} -ConfigId unison.profiles -Source '{self.base / 'bundle'}'")
+        source = self.base / "bundle"
+        done = invoke(self.base, mode, "unison-profiles", "unison.profiles", source,
+                      home=self.base / "UserProfile", runtime_source=str(source))
+        return done.returncode, done.stdout
 
     def test_unison_profiles_are_installed_and_leave_unisons_files_alone(self):
         bundle = self.base / "bundle"
@@ -663,8 +668,72 @@ public static class MachineConfigsWallpaper {
         code, output = self.unison_profiles("replace")
         self.assertEqual(code, 0, output)
         self.assertEqual((unison / "sync.prf").read_text(), "bundle\n")
-        backups = list((unison / "backup").iterdir())
-        self.assertEqual([path.read_text() for path in backups], ["edited here\n"])
+        self.assertEqual([data.decode().splitlines() for data in backups(self.base)], [["edited here"]])
+
+    def test_unison_profiles_reconcile_synced_edits_and_missing_records_only_on_apply(self):
+        bundle = self.base / "bundle"
+        bundle.mkdir()
+        unison = self.base / "UserProfile" / ".unison"
+        unison.mkdir()
+        contents = {"sync.prf": b"ignore = Path MCDevServer/data\r\nignore = Path MCDevServer/.dev\r\n",
+                    "default.prf": b"include sync\n"}
+        for name, data in contents.items():
+            (bundle / name).write_bytes(data)
+            (unison / name).write_bytes(data)
+            os.utime(unison / name, (1000000000, 1000000000))
+        stale = unison / "sync.prf.sha256"
+        old_hash = hashlib.sha256(b"prior profile").hexdigest()
+        stale.write_text(old_hash)
+        original = {name: (unison / name).stat().st_mtime_ns for name in contents}
+        self.assertEqual(self.unison_profiles("verify")[0], 4)
+        self.assertEqual(stale.read_text(), old_hash)
+        self.assertFalse((unison / "default.prf.sha256").exists())
+        code, output = self.unison_profiles("apply")
+        self.assertEqual(code, 0, output)
+        for name, data in contents.items():
+            record, = (self.base / "State").glob("*.state.json")
+            self.assertEqual(json.loads(record.read_bytes())["data"]["files"][name], hashlib.sha256(data).hexdigest())
+            self.assertEqual((unison / name).read_bytes(), data)
+            self.assertEqual((unison / name).stat().st_mtime_ns, original[name])
+        previous = stale.stat().st_mtime_ns
+        self.assertEqual(self.unison_profiles("apply")[0], 0)
+        self.assertEqual(stale.stat().st_mtime_ns, previous)
+        self.assertFalse((unison / "backup").exists())
+        # A later, genuinely newer bundle can now refresh the adopted file.
+        (bundle / "sync.prf").write_bytes(b"new profile\n")
+        self.assertEqual(self.unison_profiles("verify")[0], 4)
+        self.assertEqual(self.unison_profiles("apply")[0], 0)
+        self.assertEqual(backups(self.base), [contents["sync.prf"]])
+
+    def test_unison_checks_whole_folder_before_repairing_records(self):
+        bundle = self.base / "bundle"
+        bundle.mkdir()
+        unison = self.base / "UserProfile" / ".unison"
+        unison.mkdir()
+        for path in (bundle, unison):
+            (path / "default.prf").write_bytes(b"same")
+        (bundle / "sync.prf").write_bytes(b"bundle")
+        (unison / "sync.prf").write_bytes(b"local")
+        record = unison / "default.prf.sha256"
+        record.write_text("0" * 64)
+        code, output = self.unison_profiles("apply")
+        self.assertEqual(code, 5, output)
+        self.assertIn("sync.prf", output)
+        self.assertEqual(record.read_text(), "0" * 64)
+        self.assertEqual(self.unison_profiles("replace")[0], 0)
+        self.assertEqual(record.read_text(), "0" * 64)
+        self.assertEqual(backups(self.base), [b"local"])
+
+    def test_unison_no_longer_interprets_adjacent_sidecars(self):
+        for path in (self.base / "bundle", self.base / "UserProfile" / ".unison"):
+            path.mkdir()
+            (path / "sync.prf").write_bytes(b"same")
+        unsafe = self.base / "UserProfile" / ".unison" / "sync.prf.sha256"
+        unsafe.mkdir()
+        for mode, expected in (("verify", 4), ("apply", 0), ("verify", 0)):
+            code, output = self.unison_profiles(mode)
+            self.assertEqual(code, expected, output)
+            self.assertTrue(unsafe.is_dir())
 
     def test_execution_policy_verification_checks_user_and_effective_scopes(self):
         code, output = self.consumer("set-execution-policy.ps1", "-ConfigId windows.powershell-execution-policy -Mode verify", r"""
@@ -701,17 +770,15 @@ function Set-ExecutionPolicy {
         for order, name in enumerate(ids):
             (sources / f"{name}.ps1").write_text(f"# {name}\n", encoding="utf-8")
             entries.append(f"[pscustomobject]@{{ Id = '{name}'; Source = '{sources / name}.ps1'; Order = {order} }}")
-        install = ""
         if mode != "verify":
-            install = "\n".join(
-                f"& '{CONSUMERS / 'profile-snippets.ps1'}' -Mode {mode} "
-                f"-Kind powershell-profile-snippet -ConfigId '{name}' -Source '{sources / name}.ps1'\n"
-                "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"
-                for name in ids)
+            from extfd_fixture import invoke
+            for name in ids:
+                done = invoke(self.base, mode, "powershell-profile-snippet", name, sources / f"{name}.ps1",
+                              local=self.base / "LocalAppData")
+                self.assertEqual(done.returncode, 0, done.stdout)
         return self.powershell(f"""
 {fakes}
 $PROFILE = [pscustomobject]@{{ CurrentUserAllHosts = '{self.profile}' }}
-{install}
 & '{CONSUMERS / 'profile-snippets.ps1'}' -Mode {mode} -Kind powershell-profile-loader -Snippets @({', '.join(entries)})
 exit $LASTEXITCODE""")
 
@@ -760,6 +827,9 @@ function Get-Acl {
         arguments = f"-ConfigId ssh.config -Source '{ROOT / 'config/ssh/extended.conf'}' -Mode"
         self.assertEqual(self.consumer("ssh-config.ps1", f"{arguments} verify")[0], 4)
         for _ in range(2):
+            done = invoke(self.base, "apply", "ssh-config", "ssh.config", ROOT / "config/ssh/extended.conf",
+                          home=self.base / "UserProfile")
+            self.assertEqual(done.returncode, 0, done.stdout)
             code, output = self.consumer("ssh-config.ps1", f"{arguments} apply")
             self.assertEqual(code, 0, output)
         text = (ssh / "config").read_bytes()
@@ -768,7 +838,8 @@ function Get-Acl {
         self.assertEqual(self.consumer("ssh-config.ps1", f"{arguments} verify")[0], 0)
         fragment = ssh / "config.d" / "machineconfigs-extended.conf"
         fragment.write_text(fragment.read_text() + "# edited\n")
-        self.assertEqual(self.consumer("ssh-config.ps1", f"{arguments} apply")[0], 5)
+        self.assertEqual(invoke(self.base, "apply", "ssh-config", "ssh.config",
+                                ROOT / "config/ssh/extended.conf", home=self.base / "UserProfile").returncode, 5)
 
     def test_keys_merge_into_the_user_file_when_sshd_uses_it(self):
         (self.bin / "op.cmd").write_text(f"@echo {self.KEY_A}\n")
@@ -1192,6 +1263,93 @@ function Export-StartLayout { throw 'must not be called' }
         self.assertNotIn("Invoke-Elevated", (CONSUMERS / "smb-share-mount.ps1").read_text(encoding="utf-8"))
 
     # -- WireGuard ---------------------------------------------------------------
+    def endpoint_switch(self, mode, change=""):
+        root = self.base / "ProgramData" / "WireGuardEndpointSwitch"
+        if not root.exists():
+            root.mkdir()
+            for name in ("Set-WireGuardEndpoint.ps1", "Show-WireGuardEndpointStatus.ps1"):
+                shutil.copyfile(CONSUMERS.parent / "wireguard" / name, root / name)
+        fakes = r"""
+function Get-Service { return @{ Status = 'Running' } }
+function Get-ScheduledTask($TaskName, $TaskPath) {
+    if ($TaskPath -ne '\') { throw 'unexpected task path' }
+    if ($TaskName -eq 'WireGuard Endpoint Auto-Switch') {
+        return @{ Principal = @{ UserId = 'SYSTEM' }; Actions = @(@{ Arguments = Get-ExpectedArguments }) }
+    }
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $trigger = @{ UserId = $sid; Enabled = $true; CimClass = @{ CimClassName = 'MSFT_TaskLogonTrigger' } }
+    $principal = @{ UserId = $sid; RunLevel = 'Limited'; LogonType = 'Interactive' }
+    $action = @{
+        Execute = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        Arguments = '-NoProfile -NonInteractive -STA -WindowStyle Hidden -File "{0}\Show-WireGuardEndpointStatus.ps1" -Watch' -f $InstallRoot
+        WorkingDirectory = $InstallRoot
+    }
+    $task = @{ Actions = @($action); Principal = $principal; Triggers = @($trigger); Settings = @{ Enabled = $true } }
+    """ + change + """
+    return $task
+}
+"""
+        args = ("-TunnelName T -EndpointHostname vpn.example -Port 51821 -LocalEndpoint 192.0.2.1 "
+                "-RemoteEndpoint 192.0.2.2 -ProbeAddress 10.8.0.10 -CooldownSeconds 20 -VerificationSeconds 12")
+        return self.consumer("wireguard-endpoint-switch.ps1", f"-Mode {mode} {args}", fakes)
+
+    def test_endpoint_notifier_migrates_legacy_task_even_when_launcher_quarantined(self):
+        helper = self.helper(node="wireguard.endpoint-switch")
+        legacy = r"""
+    $action.Execute = Join-Path $env:SystemRoot 'System32\wscript.exe'
+    $action.Arguments = '//B //E:JScript "{0}\Start-WireGuardEndpointNotifier.js"' -f $InstallRoot
+"""
+        code, output = self.endpoint_switch("verify", legacy)
+        self.assertEqual(code, 4, output)
+        self.assertIn("retired launcher", output)
+        self.assertEqual(helper.requests, [])
+        code, output = self.endpoint_switch("apply", legacy)
+        self.assertEqual(code, 0, output)
+        self.assertEqual([req["operation"] for req in helper.requests], ["endpoint-switch"])
+        for mode in ("verify", "apply"):
+            code, output = self.endpoint_switch(mode)
+            self.assertEqual(code, 0, output)
+        self.assertEqual(len(helper.requests), 1)
+
+    def test_endpoint_notifier_action_is_a_direct_powershell_tray_task(self):
+        # Construct the Windows CIM objects in memory. Never register or start a task.
+        code, output = self.powershell(f"""
+$ErrorActionPreference = 'Stop'
+. '{CONSUMERS.parent / 'wireguard' / 'EndpointNotifierTask.ps1'}'
+$settings = Get-NotifierAction (Join-Path $env:ProgramData 'WireGuard Test')
+$action = New-ScheduledTaskAction @settings
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$principal = New-ScheduledTaskPrincipal -UserId $identity.Name -LogonType Interactive -RunLevel Limited
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $identity.Name
+$trigger.Delay = 'PT25S'
+$task = New-ScheduledTask -Action $action -Principal $principal -Trigger $trigger -Settings (New-ScheduledTaskSettingsSet)
+$problem = Get-NotifierTaskProblem $task $settings.WorkingDirectory $identity.User.Value
+if ($problem) {{ throw $problem }}
+$action | Select-Object Execute, Arguments, WorkingDirectory | ConvertTo-Json -Compress
+""")
+        self.assertEqual(code, 0, output)
+        action = json.loads(output)
+        folder = self.base / "ProgramData" / "WireGuard Test"
+        self.assertEqual(Path(action["WorkingDirectory"]), folder)
+        self.assertEqual(Path(action["Execute"]), Path(os.environ["SystemRoot"]) /
+                         "System32/WindowsPowerShell/v1.0/powershell.exe")
+        self.assertTrue(action["Arguments"].endswith(f'-File "{folder / "Show-WireGuardEndpointStatus.ps1"}" -Watch'))
+        self.assertNotIn("ExecutionPolicy", action["Arguments"])
+
+    def test_endpoint_notifier_missing_and_conflicting_registrations(self):
+        helper = self.helper()
+        code, output = self.endpoint_switch("verify", "return $null")
+        self.assertEqual(code, 4, output)
+        self.assertIn("Login Status", output)
+        for change in ("$principal.RunLevel = 'Highest'", "$principal.UserId = 'S-1-5-18'",
+                       "$action.Arguments = '-File other.ps1'", "$task.Actions += $action",
+                       "$trigger.UserId = 'S-1-5-18'", "$task.Settings.Enabled = $false"):
+            with self.subTest(change=change):
+                code, output = self.endpoint_switch("apply", change)
+                self.assertEqual(code, 5, output)
+                self.assertIn("Drift:", output)
+        self.assertEqual(helper.requests, [])
+
     def wireguard_home(self):
         folder = self.base / "ProgramFiles" / "WireGuard"
         (folder / "Data" / "Configurations").mkdir(parents=True)
