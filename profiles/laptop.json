@@ -36,6 +36,7 @@
   "configuration_includes": [
     "agents.configs",
     "export.store",
+    "opencode.agentconfigs",
     "package.paintdotnet",
     "smb.storage",
     "unison.profiles",

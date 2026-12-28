@@ -296,7 +296,7 @@ class SelectionTests(unittest.TestCase):
                 config_sources,
             )
             plan = json.loads((payload / "execution-plan.json").read_text(encoding="utf-8"))
-            self.assertEqual(plan, dict(mack_plan(), extfd_version="0.2.1", complete_selection=True))
+            self.assertEqual(plan, dict(mack_plan(), extfd_version="0.3.0", complete_selection=True))
             self.assertFalse((payload / "apply-configurations.sh").exists())
             self.assertFalse((payload / "application-plan.json").exists())
             self.assertTrue((payload / "platforms/shared/configure.py").is_file())

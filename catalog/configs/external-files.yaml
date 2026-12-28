@@ -2,11 +2,12 @@ configurations:
   agents.configs:
     common:
       delivery: live
+      destination: ~/Documents/AgentConfigs
       exclude: [.git, .gitignore, .gitattributes, .gitmodules, __pycache__, '*.pyc', '*.tmp', '*.swp', '*.swo', '*~', '.#*', '.DS_Store', Thumbs.db]
     windows:
       kind: external-directory
       source: {type: external-file, root: documents, path: AgentConfigs}
-      requires: [extfd.command]
+      requires: [extfd.command, windows.clear-apps]
     macos:
       kind: external-directory
       source: {type: external-file, root: documents, path: AgentConfigs}
@@ -23,10 +24,12 @@ configurations:
     windows:
       kind: bin-script
       source: {type: repo-file, path: shared/extfd}
+      release_source: {type: external-file, root: scripts, path: extfd}
       requires: [path.machineconfigs-bin]
     macos:
       kind: bin-script
       source: {type: repo-file, path: shared/extfd}
+      release_source: {type: external-file, root: scripts, path: extfd}
       requires: [path.machineconfigs-bin]
     linux:
       kind: bin-script

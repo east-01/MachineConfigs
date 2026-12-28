@@ -65,8 +65,12 @@ class PartialBuildTests(unittest.TestCase):
                 r.validate_release(path.parent, plan)
                 self.assertEqual(plan["complete_selection"], profile == "mack")
                 self.assertIn("machineconfigs.scripts.extfd.shim", r.desired(plan, False))
+                command = next(n for n in plan["nodes"] if n["id"] == "extfd.command")
+                self.assertNotIn("runtime_source", command)
                 if profile == "mack":
+                    self.assertEqual(command["release_source"], "/Volumes/storage/Prog/Scripts/extfd")
                     continue
+                self.assertNotIn("release_source", command)
                 self.assertTrue((path.parent / "platforms/linux/consumers/approved.py").is_file())
                 privileged = []
                 for node in plan["nodes"]:
@@ -79,6 +83,8 @@ class PartialBuildTests(unittest.TestCase):
                     self.assertIn("machineconfigs.serverbackups.router-credentials.private_key", r.desired(plan, True))
                     agents = next(n for n in plan["nodes"] if n["id"] == "agents.configs")
                     self.assertEqual(agents["runtime_source"], "/srv/storage/Documents/AgentConfigs")
+                    self.assertEqual(agents["destination"], "~/Documents/AgentConfigs")
+                    self.assertNotIn("windows.clear-apps", agents["depends_on"])
                     self.check_approved_release(path)
 
     def check_approved_release(self, manifest):
@@ -218,6 +224,16 @@ class PartialBuildTests(unittest.TestCase):
         self.assertFalse(manifest["partial"])
         plan = load_plan(payload / "execution-plan.json")
         r.validate_release(payload, plan)
+        agents_node = next(n for n in plan["nodes"] if n["id"] == "agents.configs")
+        command = next(n for n in plan["nodes"] if n["id"] == "extfd.command")
+        self.assertEqual(command["release_source"], r"Z:\Prog\Scripts\extfd")
+        self.assertNotIn("runtime_source", command)
+        self.assertEqual(agents_node["probe_requires"], ["windows.clear-apps"])
+        self.assertTrue((payload / "platforms/shared/runner/agentconfigs.py").is_file())
+        self.assertTrue((payload / "platforms/shared/runner/opencode.py").is_file())
+        client = next(n for n in plan["nodes"] if n["id"] == "opencode.agentconfigs")
+        self.assertEqual(client["args"], [agents_node["destination"]])
+        self.assertEqual(client["probe_requires"], ["agents.configs", "package.opencode-cli"])
         archive, = self.output.glob("*.tar.gz")
         self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(),
                          Path(str(archive) + ".sha256").read_text().split()[0])

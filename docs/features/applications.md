@@ -75,6 +75,8 @@ See [access and networking](access-and-networking.md) and [file sync](file-sync.
 
 Select `dev` or `package.opencode-cli` for the OpenCode terminal client. MachineConfigs checks the package registration and runs `opencode --version`. Run `opencode` in a project to get started. Provider sign-in stays manual. The [Windows package mapping](../specs/windows-package-mappings.md#opencode-cli) uses the upstream binary.
 
+Select [`opencode.agentconfigs`](opencode.md) separately for global instructions and skill discovery from the local extfd deployment.
+
 ## Creative and engineering
 
 | Configuration ID | Windows | macOS | Linux |

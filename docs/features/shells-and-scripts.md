@@ -40,7 +40,7 @@ For new snippets, set the catalog's `source`, `order`, and loader prerequisite. 
 ## PATH and commands
 
 - `path.machineconfigs-bin` appends the managed bin folder to the user PATH on Windows, macOS, and Linux. The `path-item` catalog setting is `directory`; Unix entries require the relevant shell loader.
-- [`extfd.command`](external-files.md) installs the standalone deployment command. Its own runtime and generated shim are pinned snapshots. Shell snippets and Unix PATH snippets also use extfd; the loaders still own startup hooks.
+- [`extfd.command`](external-files.md#updating-the-extfd-command) installs the standalone deployment command. Its runtime can update from a trusted publisher; the generated shim stays pinned. Shell snippets and Unix PATH snippets also use extfd; the loaders still own startup hooks.
 - `bin-script` installs a Python payload and a command shim on all three OSes. Catalog options are `command`, `interpreter: python`, `source`, and `entry` for directory sources. It requires `path.machineconfigs-bin`. See [`unison.wrapper`](file-sync.md) and [`mcfg.command` and login recovery](mcfg.md).
 
 See [script and PATH settings](../specs/unison.md#path-item).

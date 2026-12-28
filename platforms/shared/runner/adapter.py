@@ -38,6 +38,9 @@ class Adapter:
         kind = node.get("kind")
         if self.uses_resource(node):
             return self.deploy_resource(node, False)
+        if kind == "opencode-agentconfigs":
+            from . import opencode
+            return opencode.configure(self.platform, node, writing=False)
         if kind == "package":
             return self.probe_package(node)
         if kind == "os-app":
@@ -89,6 +92,9 @@ class Adapter:
         kind = node.get("kind")
         if self.uses_resource(node):
             return self.deploy_resource(node, True)
+        if kind == "opencode-agentconfigs":
+            from . import opencode
+            return opencode.configure(self.platform, node, writing=True)
         if kind == "package":
             return self.apply_package(node)
         if kind == "os-app":

@@ -528,6 +528,11 @@ class TraitAndReplacementTests(unittest.TestCase):
     def test_replace_prompt_defaults_no_and_only_accepts_yes_on_stderr(self):
         with patch.object(cli.sys, "stdin", Terminal("\n")):
             err = Terminal()
+            self.assertFalse(cli.replace_prompt(err)(node("agents.configs"), Result(DRIFT, relocation=True)))
+            self.assertIn("switch the registration after verification", err.getvalue())
+            self.assertNotIn("Replace", err.getvalue())
+        with patch.object(cli.sys, "stdin", Terminal("\n")):
+            err = Terminal()
             self.assertFalse(cli.replace_prompt(err)(node("ssh.config"), Result(DRIFT, ownership_repair=True)))
             self.assertIn("Transfer ownership", err.getvalue())
             self.assertNotIn("Replace", err.getvalue())
@@ -604,6 +609,8 @@ class PlanTests(unittest.TestCase):
             {"schema_version": 3, "nodes": [node("package.git", target="winget@Git.Git")]},
             {"schema_version": 3, "nodes": [node("ssh.config", args="not an argv list")]},
             {"schema_version": 3, "nodes": [node("ssh.config", selected_via=42)]},
+            {"schema_version": 3, "nodes": [node("agents.configs", probe_requires="windows.clear-apps")]},
+            {"schema_version": 3, "nodes": [node("agents.configs", probe_requires=["windows.clear-apps"])]},
             {"schema_version": 3, "nodes": [node("ssh.config", section=None)]},
             {"schema_version": 3, "nodes": [{"id": "ssh.config", "kind": "ssh-config"}]},
         ]

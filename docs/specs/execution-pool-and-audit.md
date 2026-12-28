@@ -56,13 +56,19 @@ behavior traits. IDs are catalog IDs such as `package.git`, `ssh.config`,
 
 `CONSUMERS[(OS, kind)]` and package `PROVIDER_TRAITS[(OS, provider)]`
 supply behavior: `interactive`, `elevation`, `refresh_on_apply`, `advisory`,
-`live_testable`, `reapply_on_failed`, `replace_on_drift`, `section`.
+`live_testable`, `reapply_on_failed`, `replace_on_drift`, `probe_requires`, `section`.
 The engine uses traits rather than type/kind tests. Plan-only uses node
 detail, while reports group by section.
 
 Edges come from one `requires: [id, …]` in each OS block. Checks are
 directly selectable configurations with their own requirements.
 Profile pin lists derive the sole extra edges; see [Pinned apps](pinned-apps.md).
+
+`probe_requires` lists a subset of direct dependencies that must have
+`CONVERGED` in this run before even a read-only probe is safe. The engine
+reports `BLOCKED` without probing, collecting early consent or reusing a
+receipt while any listed result is absent or unresolved. Windows uses this
+for AgentConfigs until `windows.clear-apps` has restored local Documents.
 
 **Ordering:** dependency-first Kahn ordering. Among available nodes, the [stage](unattended-apply.md#how-a-stage-is-derived) comes first, then configurations precede applications, with IDs breaking ties. An application still runs before a configuration that explicitly depends on it.
 Unknown references, cycles and excluded requirements fail builds.
@@ -124,7 +130,7 @@ configuremachine.ps1 -Profile ID (-DryRun | -Audit | -Apply [-Full] | -VerifyMan
 - **[Runtime state](mcfg-runtime.md)**: apply can reuse saved checks; `--full` bypasses them. `--status` reads the last checkpoint; `--resume` and `--cancel` act on an interrupted run with its own scope. Status and cancellation return 0 on success independently of the saved run's outcome.
 - **`--verify-manual`**: [confirm pending manual packages](mcfg-runtime.md#manual-package-verification) interactively. Audit still probes packages and uses a valid confirmation only to supply the missing human check.
 - **`--dry-run`**: prints the pool in execution order with each node's prerequisites. It probes nothing, retrieves nothing and changes nothing.
-- **`--audit`**: probes every node and changes no machine state (the engine never calls `apply`). If 1Password is signed out it offers to test or skip that check; see below. It runs live, non-mutating WireGuard handshake, route, TCP 445 and `op whoami` checks, never vault reads. A blocked node is still probed, for example `BLOCKED by wireguard.smb-path; observed MISSING: no Keychain credential`. Already-present state may be CONVERGED even when upstream readiness is down. Eligible file DRIFT says apply will offer replacement; audit never offers it.
+- **`--audit`**: probes nodes with satisfied `probe_requires` and changes no machine state (the engine never calls `apply`). If 1Password is signed out it offers to test or skip that check; see below. It runs live, non-mutating WireGuard handshake, route, TCP 445 and `op whoami` checks, never vault reads. Ordinary blockers still allow observations, for example `BLOCKED by wireguard.smb-path; observed MISSING: no Keychain credential`. Already-present state may be CONVERGED even when upstream readiness is down. Eligible file DRIFT says apply will offer replacement; audit never offers it.
 - **`--apply`**: walks the pool in order. Satisfied nodes are left alone except `refresh_on_apply`. MANUAL and UNSUPPORTED are never forced; FAILED packages are not reinstalled (`reapply_on_failed: false`). Eligible DRIFT files may offer backup-and-replace, never without consent. Blockers prevent mutations and secret access. Applied nodes are probed again; independent nodes continue after failures. Homebrew uses `HOMEBREW_NO_INSTALL_UPGRADE=1` and `HOMEBREW_NO_AUTO_UPDATE=1`.
 - **`--export`**: before a reset, writes the exports and probes only what they wait for; see [Export](export.md).
 - **`--only ID`**: limits to an exact catalog ID (`package.git`, `ssh.config`, `zsh.example`) plus its dependency closure. There are no prefix shortcuts or snippet-group aliases.

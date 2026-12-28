@@ -171,6 +171,7 @@ The first part of `windows.clear-apps` (kind `clear-apps`, group `windows-base`)
 - **Undo:** delete the policy value as administrator, then install OneDrive again.
 - **Order:** it has no prerequisites, so it never waits for another item, but applications are installed first.
 - **PowerShell profile:** `shell.powershell-loader` requires it. While OneDrive redirects Documents, PowerShell's `$PROFILE` lies inside the OneDrive folder, so the loader would be written there and synced. Restoring Documents first puts `$PROFILE` back under `%USERPROFILE%\Documents`. Any profile that selects a PowerShell snippet therefore also selects OneDrive removal, test profiles included.
+- **AgentConfigs:** `agents.configs` waits for `windows.clear-apps` to converge before inspecting Documents. It also checks the sync policy and Documents paths independently. See [AgentConfigs relocation](extfd.md#agentconfigs-relocation).
 
 ### Settings synchronization
 

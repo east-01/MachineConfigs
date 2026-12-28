@@ -16,9 +16,9 @@ import unittest
 from unittest.mock import Mock, patch
 
 from extfd_fixture import ROOT, isolated, r
-from runner import engine
+from runner import agentconfigs, engine
 from runner.adapter import Adapter
-from runner.model import CONVERGED, DRIFT, FAILED, MISSING, NodeReport, Result
+from runner.model import BLOCKED, CONVERGED, DRIFT, FAILED, MISSING, WARNING, NodeReport, Result
 
 sys.path[:0] = [str(ROOT / "platforms/windows"), str(ROOT / "distpy")]
 import build
@@ -38,6 +38,9 @@ class Fixture(unittest.TestCase):
         self.addCleanup(self.enter.__exit__, None, None, None)
         self.adapter = Adapter(self.bundle)
         self.adapter.platform = "windows" if os.name == "nt" else "linux"
+        folders = patch.object(agentconfigs, "windows_folders", return_value=(self.root, [self.root / "Documents"]))
+        self.folders = folders.start()
+        self.addCleanup(folders.stop)
 
     def mapping(self, key="machineconfigs.fixture"):
         return r.api.Request(key, r.api.configuration(self.root / key), r.content.Stage({".": b"reviewed"}))
@@ -114,6 +117,85 @@ sys.exit(extfd.main(["update", sys.argv[2]]))
 """, str(script.parent), requests[0].rid], cwd=self.root, capture_output=True, text=True, timeout=30)
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(script.read_bytes(), (r.RUNTIME / script.name).read_bytes())
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(r.extfd.main(["list", "--owner", "machineconfigs"], io.BytesIO()), 0)
+        listing = output.getvalue()
+        self.assertIn("2 registered resources", listing)
+        self.assertIn(requests[0].rid, listing)
+        self.assertIn(str(launcher), listing)
+        self.assertNotIn(": registered", listing)
+
+    def test_standalone_release_updates_independently_of_the_bundled_runtime(self):
+        vendor_extfd.stage(self.bundle)
+        publisher = self.root / "trusted source"
+        node = dict(id="extfd.command", kind="bin-script", args=["config/shared/extfd", "extfd", "extfd.py"],
+                    release_source=str(publisher))
+        with patch.object(r.content, "published_release", side_effect=AssertionError("bootstrap contacted share")):
+            outcome = self.adapter.apply(node)
+            self.assertEqual(outcome.status, CONVERGED, outcome.detail)
+        command, shim = r.user_requests(self.bundle, self.adapter.platform, node)
+        installed = Path(command.config["destination"])
+        self.assertFalse(shim.stage.release)
+        self.assertIsNone(shim.config["source"])
+        before = (self.bundle / "config/shared/extfd/extfd.py").read_bytes()
+        shutil.copytree(self.bundle / "config/shared/extfd", publisher)
+        new_version = "0.99.10"
+        (publisher / "VERSION").write_bytes((new_version + "\n").encode())
+        (publisher / "extfd.py").write_bytes(before.replace(f'VERSION = "{r.VERSION}"'.encode(),
+                                                          f'VERSION = "{new_version}"'.encode()))
+        (publisher / r.content.RELEASE_MANIFEST).write_bytes(r.content.release_manifest(r.content.read_runtime(publisher)))
+        (publisher / "unreviewed.py").write_text("raise AssertionError()")
+        # Run the installed modules in isolation, pointing only storage at the fixture.
+        def cli(*args):
+            return subprocess.run([sys.executable, "-I", "-S", "-B", "-c", """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import extfd, extfd_store
+extfd_store.roots = lambda system: (Path.cwd() / "Registry", Path.cwd() / "State")
+sys.exit(extfd.main(sys.argv[2:]))
+""", str(installed), *args], cwd=self.root, capture_output=True, text=True, timeout=30)
+        updated = cli("update")
+        self.assertEqual(updated.returncode, 0, updated.stdout + updated.stderr)
+        self.assertIn("release " + new_version, updated.stdout)
+        self.assertIn("(snapshot)", updated.stdout)
+        self.assertEqual(cli("--version").stdout.strip(), "extfd " + new_version)
+        self.assertFalse((installed / "unreviewed.py").exists())
+        self.assertEqual((self.bundle / "config/shared/extfd/extfd.py").read_bytes(), before)
+        publisher.rename(self.root / "offline")
+        self.assertEqual(cli("update", command.rid).returncode, 5)
+        self.assertEqual(self.adapter.probe(node).status, CONVERGED)
+        (installed / "extfd_api.py").unlink()
+        self.assertEqual(self.adapter.apply(node).status, CONVERGED)
+        self.assertEqual(cli("--version").stdout.strip(), "extfd " + new_version)
+        self.assertEqual(cli("apply", command.rid).returncode, 0)
+        self.assertEqual(r.extfd.VERSION, r.VERSION)
+
+    def test_vendor_import_requires_published_runtime_and_ignores_other_files(self):
+        publisher = self.root / "publisher"
+        shutil.copytree(r.RUNTIME, publisher)
+        stage = r.content.read_runtime(publisher)
+        (publisher / r.content.RELEASE_MANIFEST).write_bytes(r.content.release_manifest(stage))
+        (publisher / "unrelated.py").touch()
+        self.assertEqual(vendor_extfd.published(publisher), stage.files)
+        (publisher / "extfd_store.py").write_bytes(b"# unpublished")
+        with self.assertRaisesRegex(ValueError, "published manifest"):
+            vendor_extfd.published(publisher)
+
+    def test_release_source_overrides_are_constrained_to_extfd(self):
+        profile = json.loads((ROOT / "profiles/talos.json").read_bytes())
+        profile["configuration_settings"] = {"extfd.command": {"release_source": "/mnt/scripts/extfd"}}
+        plan = build.build_execution_plan("talos", "linux", *build.resolve_machine_selections_with_sources(profile))
+        node = next(n for n in plan["nodes"] if n["id"] == "extfd.command")
+        self.assertEqual(node["release_source"], "/mnt/scripts/extfd")
+        self.assertNotIn("runtime_source", node)
+        spec = dict(kind="bin-script", source=dict(type="repo-file", path="shared/extfd"),
+                    interpreter="python", entry="extfd.py", command="extfd", requires=["path.machineconfigs-bin"])
+        for source in ("relative", "/some/../other", True):
+            with self.assertRaises(ValueError):
+                build.validate_configuration_spec("linux", "extfd.command", dict(spec, release_source=source))
+        with self.assertRaisesRegex(ValueError, "Only the bundled"):
+            build.validate_configuration_spec("linux", "other.command", dict(spec, release_source="/mnt/extfd"))
 
     def test_disconnected_cache_then_standalone_update_and_prune(self):
         profile = json.loads((ROOT / "profiles/laptop.json").read_bytes())
@@ -121,6 +203,9 @@ sys.exit(extfd.main(["update", sys.argv[2]]))
         plan = build.build_execution_plan("laptop", "windows", *selection)
         node = next(n for n in plan["nodes"] if n["id"] == "agents.configs")
         self.assertEqual(node["runtime_source"], r"Z:\Documents\AgentConfigs")
+        self.assertEqual(node["destination"], "~/Documents/AgentConfigs")
+        self.assertEqual(set(node["depends_on"]), {"extfd.command", "windows.clear-apps"})
+        self.assertEqual(node["probe_requires"], ["windows.clear-apps"])
         self.assertEqual(r.identities(node), ["machineconfigs.agentconfigs"])
         source = self.root / "offline"
         node["runtime_source"] = str(source)
@@ -130,6 +215,7 @@ sys.exit(extfd.main(["update", sys.argv[2]]))
         (initial / "old").write_bytes(b"old")
         request, = r.user_requests(self.bundle, self.adapter.platform, node)
         destination = Path(request.config["destination"])
+        self.assertEqual(destination, self.root / "Documents/AgentConfigs")
         self.assertEqual(self.adapter.apply(node).status, CONVERGED)
         self.assertEqual(self.adapter.probe(node).status, FAILED)
         self.assertEqual((destination / "AGENTS.md").read_bytes(), b"initial")
@@ -283,6 +369,200 @@ sys.exit(extfd.main(["update", sys.argv[2]]))
             for mode in ("verify", "apply"):
                 self.assertEqual(r.translate(deploy(r, node, mode, "-")).status, CONVERGED)
             run.assert_not_called()
+
+
+class AgentConfigsTests(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.target = self.root / "Documents/AgentConfigs"
+        self.source = self.root / "live"
+        self.source.mkdir()
+        (self.source / "AGENTS.md").write_bytes(b"live")
+        (self.source / "skills").mkdir()
+        (self.source / "skills/SKILL.md").write_bytes(b"skill")
+        (self.source / "skip.tmp").touch()
+        initial = self.bundle / "initial"
+        initial.mkdir()
+        (initial / "AGENTS.md").write_bytes(b"seed")
+        self.cleanup = dict(id="windows.clear-apps", kind="clear-apps", stage=1, supported=True,
+                            depends_on=[], reapply_on_failed=False)
+        self.node = dict(id="agents.configs", kind="external-directory", args=["initial"],
+                         depends_on=["windows.clear-apps"], probe_requires=["windows.clear-apps"],
+                         stage=3, replace_on_drift=True,
+                         destination="~/Documents/AgentConfigs", supported=True,
+                         runtime_source=str(self.source), exclude=["*.tmp"])
+        self.nodes = [self.cleanup, self.node]
+        self.manifest = dict(partial=False, extfd_version=r.VERSION, configurations=[n["id"] for n in self.nodes],
+                             files=[dict(path="initial/AGENTS.md", sha256=hashlib.sha256(b"seed").hexdigest())])
+        self.selection = dict(platform=self.adapter.platform, complete_selection=True,
+                              extfd_version=r.VERSION, nodes=self.nodes)
+        self.save_bundle()
+        self.adapter.probe_configuration = Mock(return_value=Result(CONVERGED))
+
+    def save_bundle(self):
+        (self.bundle / "BUILD-MANIFEST.json").write_text(json.dumps(self.manifest))
+        (self.bundle / "execution-plan.json").write_text(json.dumps(self.selection))
+
+    def seed(self):
+        request, = r.user_requests(self.bundle, self.adapter.platform, self.node)
+        self.old = agentconfigs.previous_cache(self.adapter.platform)
+        request.config["destination"] = str(self.old)
+        self.assertEqual(r.api.converge([request], writing=True)["status"], "applied")
+        self.rid = request.rid
+        store = r.storage.Store(False)
+        with store.open(False):
+            self.entry = store.entries[self.rid]
+            self.baseline = store.baseline(self.entry)
+            self.registry = store.registry
+            self.original = store.registry.read_bytes()
+
+    def test_profile_override_and_destination_constraints(self):
+        profile = json.loads((ROOT / "profiles/laptop.json").read_bytes())
+        custom = "~/Documents/Local Tools/AgentConfigs"
+        profile.setdefault("configuration_settings", {})["agents.configs"] = dict(destination=custom)
+        plan = build.build_execution_plan("laptop", "windows", *build.resolve_machine_selections_with_sources(profile))
+        node = next(n for n in plan["nodes"] if n["id"] == "agents.configs")
+        self.assertEqual(node["destination"], custom)
+        self.assertEqual(agentconfigs.destination("windows", node), self.root / "Documents/Local Tools/AgentConfigs")
+        for value in (None, "~/Documents", "~/Documents/../AgentConfigs", "~/Documents/OneDriveOld/AgentConfigs",
+                      "~/Documents/CON/AgentConfigs", "~/Documents/link\\a/AgentConfigs", "//server/AgentConfigs"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                agentconfigs.destination_parts(value)
+        with self.assertRaisesRegex(ValueError, "windows.clear-apps"):
+            agentconfigs.destination("windows", dict(node, depends_on=[]))
+
+    def test_cleanup_gate_covers_audit_early_consent_and_apply(self):
+        with patch.object(self.adapter, "deploy_resource") as deploy:
+            ask = Mock()
+            for status in (FAILED, WARNING):
+                self.adapter.probe_configuration.return_value = Result(status)
+                for run in (engine.audit, engine.apply):
+                    report = run(self.nodes, self.adapter, ask=ask)[-1]
+                    self.assertEqual(report.status, BLOCKED)
+                    self.assertEqual(report.blocked_by, ["windows.clear-apps"])
+            self.assertEqual(engine.apply([self.node], self.adapter, ask=ask)[0].status, BLOCKED)
+            engine.plan_only(self.nodes)
+            deploy.assert_not_called()
+            ask.assert_not_called()
+
+    def test_windows_refuses_redirection_policy_failure_and_link_before_storage(self):
+        self.adapter.platform = "windows"
+        with patch.object(r.storage, "Store") as store:
+            for folder in ("OneDrive/Documents", "OneDriveOld/Documents", "elsewhere"):
+                self.folders.return_value = self.root, [self.root / "Documents", self.root / folder]
+                result = self.adapter.apply(self.node)
+                self.assertEqual(result.status, FAILED)
+                self.assertIn("redirected", result.detail)
+            self.folders.return_value = self.root, [self.root / "Documents"]
+            with patch.dict(os.environ, OneDriveCommercial=str(self.root / "Documents")):
+                self.assertEqual(self.adapter.apply(self.node).status, FAILED)
+            with patch.object(r.fs, "inspect_local", side_effect=r.fs.Refused("reparse point refused")):
+                self.assertEqual(self.adapter.apply(self.node).status, FAILED)
+            self.folders.side_effect = ValueError("OneDrive sync is not blocked")
+            self.assertEqual(self.adapter.apply(self.node).status, FAILED)
+            store.assert_not_called()
+        self.assertFalse(self.target.exists())
+
+    def test_macos_icloud_and_provider_markers(self):
+        cloud = self.root / "Library/Mobile Documents/com~apple~CloudDocs/Documents"
+        cloud.mkdir(parents=True)
+        with self.assertRaisesRegex(ValueError, "iCloud"):
+            agentconfigs.check_macos(self.root, self.target)
+        cloud.rmdir()
+        self.target.parent.mkdir()
+        with patch("runner.process.capture", return_value=(0, "com.apple.fileprovider.id\n", "")) as attributes:
+            with self.assertRaisesRegex(ValueError, "cloud"):
+                agentconfigs.check_macos(self.root, self.target)
+            attributes.return_value = (1, "", "denied")
+            with self.assertRaisesRegex(ValueError, "Cannot verify"):
+                agentconfigs.check_macos(self.root, self.target)
+            attributes.return_value = (0, "com.apple.FinderInfo\n", "")
+            agentconfigs.check_macos(self.root, self.target)
+
+    @unittest.skipUnless(os.name == "nt", "Windows Documents relocation")
+    def test_redirection_after_approval_stops_copy_and_keeps_registry(self):
+        self.seed()
+        token = self.adapter.probe(self.node).review
+        self.assertTrue(token)
+        self.folders.side_effect = [(self.root, [self.root / "Documents"]),
+                                    (self.root, [self.root / "OneDrive/Documents"])]
+        result = self.adapter.deploy_resource(self.node, True, token)
+        self.assertEqual(result.status, FAILED)
+        self.assertIn("redirected", result.detail)
+        self.assertEqual(self.registry.read_bytes(), self.original)
+        self.assertFalse(self.target.exists())
+
+    def test_approved_relocation_preserves_previous_generation_and_standalone_updates(self):
+        self.seed()
+        (self.old / "local").write_bytes(b"mine")
+        preview = engine.audit(self.nodes, self.adapter)[-1]
+        self.assertEqual(preview.status, DRIFT, preview.detail)
+        self.assertIn("offer to relocate", preview.detail)
+        self.assertEqual(engine.apply(self.nodes, self.adapter, interactive=False)[-1].status, DRIFT)
+        self.assertEqual(engine.apply(self.nodes, self.adapter, ask=lambda *_: False)[-1].status, DRIFT)
+        self.assertEqual(self.registry.read_bytes(), self.original)
+        self.assertFalse(self.target.exists())
+        approve = Mock(return_value=True)
+        result = engine.apply(self.nodes, self.adapter, ask=approve)[-1]
+        self.assertEqual(result.status, CONVERGED, result.detail)
+        approve.assert_called_once()
+        self.assertTrue(approve.call_args.args[1].relocation)
+        self.assertEqual((self.target / "AGENTS.md").read_bytes(), b"live")
+        self.assertFalse((self.target / "skip.tmp").exists())
+        self.assertEqual((self.old / "local").read_bytes(), b"mine")
+        store = r.storage.Store(False)
+        with store.open(False):
+            self.assertEqual(store.archives, [dict(id=self.rid, entry=self.entry)])
+            self.assertEqual(store.baseline(self.entry), self.baseline)
+            self.assertEqual(store.entries[self.rid]["config"]["destination"], str(self.target))
+        self.assertEqual(self.adapter.probe(self.node).status, CONVERGED)
+        (self.source / "AGENTS.md").write_bytes(b"later")
+        self.assertEqual(r.extfd.main(["update", self.rid]), 0)
+        self.assertEqual((self.target / "AGENTS.md").read_bytes(), b"later")
+        self.assertEqual((self.old / "AGENTS.md").read_bytes(), b"seed")
+
+    def test_changed_source_local_edits_unsigned_target_and_incomplete_selection(self):
+        self.seed()
+        token = self.adapter.probe(self.node).review
+        self.assertTrue(token)
+        for flag in ("partial", "offline", "before_export", "omitted_payloads"):
+            self.manifest[flag] = True
+            self.save_bundle()
+            self.assertEqual(self.adapter.deploy_resource(self.node, True, token).status, FAILED)
+            self.manifest[flag] = False
+        self.selection["complete_selection"] = False
+        self.save_bundle()
+        self.assertEqual(self.adapter.probe(self.node).status, FAILED)
+        self.selection["complete_selection"] = True
+        self.save_bundle()
+        (self.source / "AGENTS.md").write_bytes(b"changed")
+        self.assertEqual(self.adapter.deploy_resource(self.node, True, token).status, FAILED)
+        (self.old / "AGENTS.md").write_bytes(b"edited")
+        self.assertIn("Local changes", self.adapter.probe(self.node).detail)
+        (self.old / "AGENTS.md").write_bytes(b"seed")
+        self.assertFalse(self.target.exists())
+        self.target.mkdir(parents=True)
+        (self.target / "other").touch()
+        self.assertIn("Unmanaged", self.adapter.probe(self.node).detail)
+        (self.target / "AGENTS.md").write_bytes(b"mine")
+        self.assertEqual(self.adapter.deploy_resource(self.node, True, token).status, FAILED)
+        self.assertEqual((self.target / "AGENTS.md").read_bytes(), b"mine")
+        shutil.rmtree(self.source)
+        self.assertEqual(self.adapter.deploy_resource(self.node, True, token).status, FAILED)
+        self.assertEqual(self.registry.read_bytes(), self.original)
+
+    def test_interruption_before_publish_keeps_old_mapping_and_requires_new_review(self):
+        self.seed()
+        token = self.adapter.probe(self.node).review
+        with patch.object(r.storage.Store, "commit", side_effect=OSError("interrupted")):
+            failed = self.adapter.deploy_resource(self.node, True, token)
+        self.assertEqual(failed.status, FAILED)
+        self.assertIn("interrupted", failed.detail)
+        self.assertEqual(self.registry.read_bytes(), self.original)
+        self.assertEqual(self.adapter.deploy_resource(self.node, True, token).status, FAILED)
+        review = self.adapter.probe(self.node)
+        self.assertTrue(review.relocation, review.detail)
+        self.assertEqual(self.adapter.deploy_resource(self.node, True, review.review).status, CONVERGED)
 
 
 @unittest.skipUnless(os.name == "nt", "Windows migrated SSH ownership")

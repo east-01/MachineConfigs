@@ -51,6 +51,7 @@ class Result:
     replaceable: bool = True
     operations: List[dict] = field(default_factory=list)
     ownership_repair: bool = False
+    relocation: bool = False
 
     def __post_init__(self) -> None:
         if self.status not in STATUSES:

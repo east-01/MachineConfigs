@@ -262,6 +262,19 @@ class Deployment:
     def commit(self) -> None:
         """Journal intent, back up all affected bytes, apply, verify, then publish."""
         store, entry = self.store, self.entry
+        if self.stage.release:
+            # The prepared API already published its pin. Standalone updates
+            # reach this point only after conflict checks and any required consent.
+            pinned = content.load_pin(store, entry)
+            if pinned != self.stage:
+                fs.require(pinned.release, "extfd release enrollment required")
+                content.prefer_release(pinned, self.stage, bundle=False)
+                entry, _ = store.registration(self.rid, self.config, True)
+                store.write(store.path(entry, entry["pin"]), self.stage.document())
+                store.entries[self.rid] = self.entry = entry
+                store.commit()
+            # Keep the entry point and version marker until the modules are ready.
+            self.items.sort(key=lambda item: {"extfd.py": 1, "VERSION": 2}.get(item.name, 0))
         journal = store.path(entry, "transaction")
         store.write(journal, {"operation": "restore" if self.restore else "apply",
                               "revision": self.state["revision"], "time": content.now(),

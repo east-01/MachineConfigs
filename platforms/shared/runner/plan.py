@@ -35,10 +35,12 @@ def load_plan(path: Path) -> dict:
                 or not isinstance(node.get("depends_on", []), list)
                 or not all(isinstance(value, str) for value in node.get("depends_on", []))):
             raise PlanError("Execution plan contains a malformed schema-2 node.")
-        for field in ("args", "selected_via"):
+        for field in ("args", "selected_via", "probe_requires"):
             if field in node and (not isinstance(node[field], list)
                                   or not all(isinstance(value, str) for value in node[field])):
                 raise PlanError(f"Execution plan has an invalid {field} list on {node['id']}.")
+        if not set(node.get("probe_requires", [])).issubset(node.get("depends_on", [])):
+            raise PlanError(f"Probe prerequisites must be dependencies of {node['id']}.")
         if "section" in node and (not isinstance(node["section"], str) or not node["section"]):
             raise PlanError(f"Execution plan has an invalid section on {node['id']}.")
         for trait in ("interactive", "refresh_on_apply", "advisory", "live_testable",

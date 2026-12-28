@@ -136,10 +136,15 @@ def replace_prompt(err):
         return None
 
     def ask(node: dict, result) -> bool:
-        question = ("Transfer ownership of this SSH fragment to your Windows account and apply private "
-                    "permissions? The file contents will stay unchanged." if result.ownership_repair else
-                    f"{node['id']} was edited on this machine. Replace it with the reviewed version? "
-                    "The current file is backed up first.")
+        if result.relocation:
+            question = ("Deploy AgentConfigs to the new directory and switch the registration after verification? "
+                        "The old files and history will be kept.")
+        elif result.ownership_repair:
+            question = ("Transfer ownership of this SSH fragment to your Windows account and apply private "
+                        "permissions? The file contents will stay unchanged.")
+        else:
+            question = (f"{node['id']} was edited on this machine. Replace it with the reviewed version? "
+                        "The current file is backed up first.")
         print(f"{result.detail}\n{question} [y/N] ", end="", file=err, flush=True)
         answer = sys.stdin.readline()
         if not answer:

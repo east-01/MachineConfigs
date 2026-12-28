@@ -193,9 +193,9 @@ OVERRIDABLE_SETTINGS: dict[str, set[str]] = {
     "system-theme": {"mode"},
     "wireguard-client-tunnel": {"allowed_ips", "endpoint_host", "endpoint_port", "keepalive_seconds", "export_path"},
     "managed-file": {"source_path", "mode", "runtime_source"},
-    "external-directory": {"runtime_source"},
+    "external-directory": {"runtime_source", "destination"},
     "unison-profiles": {"runtime_source"},
-    "bin-script": {"runtime_source"},
+    "bin-script": {"runtime_source", "release_source"},
     "unison-reset-ready": {"max_age_hours"},
     "wireguard-endpoint-switch": {
         "lan_endpoint", "relay_endpoint", "probe_address", "cooldown_seconds", "verification_seconds",
@@ -353,9 +353,11 @@ for _platform in PLATFORMS:
     CONSUMERS[(_platform, "login-resume")] = {}
     CONSUMERS[(_platform, "bin-script")] = {"replace_on_drift": True, "refresh_on_apply": True}
     CONSUMERS[(_platform, "external-directory")] = {"replace_on_drift": True, "refresh_on_apply": True}
+    CONSUMERS[(_platform, "opencode-agentconfigs")] = {"reapply_on_failed": False, "refresh_on_apply": True}
     CONSUMERS[(_platform, "path-item")] = (
         {} if _platform == "windows" else {"replace_on_drift": True, "refresh_on_apply": True})
     CONSUMERS[(_platform, "unison-hub-login")] = {"section": "Readiness checks"}
+CONSUMERS[("windows", "external-directory")]["probe_requires"] = ["windows.clear-apps"]
 SUPPORTED_CONFIG_KINDS: dict[str, set[str]] = {}
 for (_platform, _kind) in CONSUMERS:
     SUPPORTED_CONFIG_KINDS.setdefault(_platform, set()).add(_kind)
@@ -616,8 +618,30 @@ def validate_configuration_spec(platform: str, config_id: str, spec: dict) -> No
             raise ValueError(f"Unsafe live resource: {config_id}")
     elif "runtime_source" in spec:
         raise ValueError("Runtime source requires live delivery")
-    if kind == "external-directory" and (config_id != "agents.configs" or spec.get("delivery") != "live"):
-        raise ValueError("Expected the live AgentConfigs directory")
+    if "release_source" in spec:
+        if (config_id != "extfd.command" or kind != "bin-script" or spec.get("command") != "extfd"
+                or spec.get("entry") != "extfd.py" or source != {"type": "repo-file", "path": "shared/extfd"}):
+            raise ValueError("Only the bundled extfd command can enroll in release updates")
+        publisher = spec["release_source"]
+        if isinstance(publisher, str):
+            runtime_source(platform, dict(spec, runtime_source=publisher), {})
+        elif publisher != {"type": "external-file", "root": "scripts", "path": "extfd"}:
+            raise ValueError("Expected the extfd publisher or an absolute release_source")
+    if kind == "opencode-agentconfigs":
+        if config_id == "opencode.agentconfigs":
+            if set(requirements) != {"agents.configs", "package.opencode-cli"}:
+                raise ValueError("OpenCode integration requires agents.configs and package.opencode-cli")
+        elif config_id != "opencode.uninstall-agentconfigs" or requirements:
+            raise ValueError("Expected opencode.uninstall-agentconfigs with no prerequisites")
+    if kind == "external-directory":
+        if config_id != "agents.configs" or spec.get("delivery") != "live":
+            raise ValueError("Expected the live AgentConfigs directory")
+        for dependency in CONSUMERS[(platform, kind)].get("probe_requires", []):
+            if dependency not in requirements:
+                raise ValueError(f"AgentConfigs must require {dependency}")
+        sys.path.insert(0, str(DISTPY_ROOT.parent / "platforms/shared"))
+        from runner.agentconfigs import destination_parts
+        destination_parts(spec.get("destination"))
     if "exclude" in spec and (kind not in {"external-directory", "unison-profiles"}
                                or not isinstance(spec["exclude"], list)
                                or any(not isinstance(p, str) or not 0 < len(p) <= 256 or set(p) & set("/\\\0")
@@ -939,6 +963,8 @@ def consumer_args(platform: str, config_id: str, spec: dict, config_defs: dict[s
     """
     kind = spec.get("kind")
     source = spec.get("source")
+    if kind == "opencode-agentconfigs":
+        return [config_defs["agents.configs"][platform]["destination"]] if spec.get("requires") else []
     if kind == "path-item":
         return [spec["directory"]]
     if kind == "bin-script":
@@ -1228,9 +1254,19 @@ def build_execution_plan(
             "args": [],
             "detail": str(kind),
         }
+        if traits.get("probe_requires"):
+            node["probe_requires"] = list(traits["probe_requires"])
+        if "release_source" in spec:
+            publisher = spec["release_source"]
+            lookup = dict(spec, runtime_source=publisher) if isinstance(publisher, str) else {"source": publisher}
+            node["release_source"] = runtime_source(platform, lookup, config_defs)
+            node["detail"] = f"Bundled extfd command; standalone updates from {node['release_source']}"
         if spec.get("delivery") == "live":
             node["runtime_source"] = runtime_source(platform, spec, config_defs)
             node["exclude"] = spec.get("exclude", ["__pycache__", "*.pyc"] if kind == "unison-profiles" else [])
+            if kind == "external-directory":
+                node["destination"] = spec["destination"]
+                node["detail"] = f"AgentConfigs in {spec['destination']}"
         if "verify" in spec:
             node["verify"] = {key: copy.deepcopy(value) for key, value in spec["verify"].items()
                               if key in {"command", "files", "appx_family"}}
@@ -1264,6 +1300,12 @@ def build_execution_plan(
             node["args"] = readiness_args(config_id, spec, platform, config_defs)
         elif node["supported"]:
             node["args"] = consumer_args(platform, config_id, spec, config_defs)
+            if kind == "opencode-agentconfigs":
+                if node["args"]:
+                    node["probe_requires"] = node["depends_on"].copy()
+                    node["detail"] = f"OpenCode global instructions and skills from {node['args'][0]}"
+                else:
+                    node["detail"] = "Uninstall the OpenCode integration only; keep OpenCode and AgentConfigs installed"
             if kind == "wsl-distribution":
                 node["make_default"] = spec.get("make_default", False)
                 node["detail"] = f"WSL 2: {spec['distribution']}" + (" (default)" if node["make_default"] else "")
@@ -1286,6 +1328,8 @@ def build_execution_plan(
                                or f"configuration kind '{kind}' has no {platform} consumer")
         nodes[config_id] = node
 
+    if {"opencode.agentconfigs", "opencode.uninstall-agentconfigs"} <= nodes.keys():
+        raise ValueError("Select either opencode.agentconfigs for normal use or opencode.uninstall-agentconfigs to disable it")
     if sum(node.get("make_default", False) for node in nodes.values()) > 1:
         raise ValueError("Only one WSL distribution can be the default.")
     for config_id, node in nodes.items():

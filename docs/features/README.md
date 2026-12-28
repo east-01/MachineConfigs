@@ -4,6 +4,7 @@
 |---|---|
 | [mcfg](mcfg.md) | Installed command, saved progress, full validation and login recovery |
 | [External files](external-files.md) | extfd standalone updates, AgentConfigs cache, laptop migration |
+| [OpenCode](opencode.md) | Global AgentConfigs instructions and skill discovery, laptop pilot and optional integration uninstall |
 | [Applications](applications.md) | Packages and app groups by platform |
 | [Desktop and system](desktop-and-system.md) | App pins, power settings, app removal (including OneDrive), and WSL |
 | [Shells and scripts](shells-and-scripts.md) | Shell profiles, PATH, and managed commands |
@@ -53,7 +54,7 @@ See the [Windows](../runbook-windows.md) and [Mac](../runbook-mac.md) runbooks f
 
 ### Machine profiles
 
-[`winvm`](../../profiles/winvm.json), the testing VM, selects every configuration with a Windows catalog entry except the hardware apps it lists in `configuration_excludes` (kept in the catalog for physical machines). Select `--profile winvm` when building and `-Profile winvm` when running the bundle. Building requires the [external sources](file-sync.md) on the build machine (`Z:` mapped). It includes hardware-specific packages and configurations with manual prerequisites.
+[`winvm`](../../profiles/winvm.json), the testing VM, explicitly selects or excludes every configuration with a Windows catalog entry. Exclusions include hardware apps and both actions for the laptop OpenCode pilot. Select `--profile winvm` when building and `-Profile winvm` when running the bundle. Building requires the [external sources](file-sync.md) on the build machine (`Z:` mapped). It includes hardware-specific packages and configurations with manual prerequisites.
 
 [`desktop`](../../profiles/desktop.json) is Ethan-Desktop: `winvm`'s setup plus the hardware apps installed there, with app removal turned off until its first run has been reviewed.
 

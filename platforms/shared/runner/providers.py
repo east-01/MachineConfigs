@@ -76,6 +76,9 @@ def run_verification(record: object, capture: Capture = process.capture) -> Tupl
     if argv is None:
         return None, reason
     code, stdout, stderr = capture(argv, timeout=60)
+    if argv == ["opencode", "--version"]:
+        # Client startup errors can include excerpts of the user's configuration.
+        return code == 0, "OpenCode version check passed" if code == 0 else f"OpenCode version check failed (exit {code})"
     if code == 0:
         return True, process.last_line(stdout.splitlines()[0] if stdout.strip() else "", stderr)
     return False, f"`{' '.join(argv)}` failed: {process.last_line(stderr, stdout) or f'exit {code}'}"

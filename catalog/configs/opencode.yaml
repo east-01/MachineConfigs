@@ -1,0 +1,15 @@
+configurations:
+  opencode.agentconfigs:
+    windows:
+      kind: opencode-agentconfigs
+      requires: [agents.configs, package.opencode-cli]
+    macos:
+      kind: opencode-agentconfigs
+      requires: [agents.configs, package.opencode-cli]
+    linux:
+      kind: opencode-agentconfigs
+      requires: [agents.configs, package.opencode-cli]
+  opencode.uninstall-agentconfigs:
+    windows: {kind: opencode-agentconfigs}
+    macos: {kind: opencode-agentconfigs}
+    linux: {kind: opencode-agentconfigs}

@@ -31,7 +31,7 @@ def approved_node(digest: str, identifier: str) -> dict:
     if hashlib.sha256(manifest).hexdigest() != digest:
         raise ValueError("release mismatch")
     doc = json.loads(manifest)
-    if doc["platform"] != "linux" or doc.get("extfd_version") != "0.2.1":
+    if doc["platform"] != "linux" or doc.get("extfd_version") != "0.3.0":
         raise ValueError("wrong platform or runtime")
     expected = {row["path"]: row["sha256"] for row in doc["files"]}
     for name in ("execution-plan.json", "profiles/" + doc["profile"] + ".json",

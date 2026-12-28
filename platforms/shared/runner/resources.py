@@ -188,14 +188,22 @@ def user_requests(root: Path, platform: str, node: dict) -> list[api.Request]:
         scripts = base / ("Scripts" if windows else "scripts") / command
         script = scripts / (entry or Path(source).name)
         launcher = base / "bin" / (command + (".cmd" if windows else ""))
-        return [make(ids[0], scripts if tree else script, data, tree=tree, live=live, executable=True),
+        payload = make(ids[0], scripts if tree else script, data, tree=tree, live=live, executable=True)
+        if "release_source" in node:
+            if (node["id"] != "extfd.command" or args != ["config/shared/extfd", "extfd", "extfd.py"]
+                    or live or content.release_version(data) != VERSION):
+                raise ValueError("invalid extfd release enrollment")
+            # The publisher is used by standalone updates only. mcfg always
+            # supplies the reviewed bundle; extfd retains a newer accepted pin.
+            payload.config["source"] = str(fs.absolute(node["release_source"]))
+            data.release = True
+        return [payload,
                 make(ids[1], launcher, content.Stage({".": shim(platform, script)}), executable=True)]
     if kind == "external-directory":
         if not data.files:
             raise ValueError("empty AgentConfigs bundle")
-        dest = {"windows": base / "AgentConfigs",
-                "macos": home / "Library/Caches/MachineConfigs/AgentConfigs",
-                "linux": Path(os.getenv("XDG_CACHE_HOME") or home / ".cache") / "machineconfigs/AgentConfigs"}[platform]
+        from . import agentconfigs
+        dest = agentconfigs.destination(platform, node)
     elif kind == "unison-profiles":
         dest = home / ".unison"
         if not data.files:
@@ -354,6 +362,11 @@ def user_operation(root: Path, platform: str, node: dict, writing: bool,
             if destination is not None:
                 return missing_export(node, destination)
         requests = user_requests(root, platform, node)
+        if node["kind"] == "external-directory":
+            from . import agentconfigs
+            result = agentconfigs.relocate(root, platform, node, requests[0], writing, approval)
+            if result is not None:
+                return result
         if fs.WINDOWS and platform == "windows" and node["kind"] == "ssh-config" and node["id"] == "ssh.config":
             from . import ssh_owner
             result = ssh_owner.repair(requests[0], writing, approval)

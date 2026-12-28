@@ -59,7 +59,22 @@ def prepare(store: Store, request: Request) -> tuple[Deployment, bool]:
     """Preview a proposed entry in a locked store without publishing changes."""
     rid, config, stage = request.rid, request.config, request.stage
     old = store.entries.get(rid)
-    entry, changed = store.registration(rid, config, False)
+    pinned = content.load_pin(store, old) if old and old["pin"] else None
+    if pinned and pinned.release:
+        fs.require(stage and stage.release and config["source"] == old["config"]["source"],
+                   "cannot detach or redirect an enrolled extfd release")
+    if stage and stage.release:
+        fs.require(not store.system and config["kind"] == "directory" and config["delivery"] == "snapshot"
+                   and config["source"] and not config["confidential"] and config["policy"] == "overlay"
+                   and not config.get("exclude"), "invalid extfd release policy")
+        if old:
+            fs.require(pinned and (pinned.release or old["config"]["source"] is None),
+                       "only a bundled extfd snapshot can enroll in release updates")
+            stage = content.prefer_release(pinned, stage, bundle=True)
+        else:
+            content.release_version(stage)
+    enroll = bool(pinned and not pinned.release and stage and stage.release)
+    entry, changed = store.registration(rid, config, enroll)
     state = store.baseline(old) if old else empty_state()
     if config["delivery"] == "live":
         if state["revision"] or stage is None:
@@ -70,7 +85,7 @@ def prepare(store: Store, request: Request) -> tuple[Deployment, bool]:
     if stage is None:
         raise fs.Refused("external content required")
     validate_stage(config, stage)
-    if old and old["pin"] and entry["pin"] and content.load_pin(store, old) != stage:
+    if pinned and entry["pin"] and not enroll and pinned != stage:
         entry, changed = store.registration(rid, config, True)
     store.entries[rid] = entry
     return Deployment(store, rid, stage, initial=None if old else state), changed
@@ -117,6 +132,10 @@ def verify_retained(store: Store, rid: str) -> None:
     stage = None
     if entry["pin"]:
         stage = content.load_pin(store, entry)
+        if stage.release:
+            candidate = content.published_release(Path(config["source"]), None)
+            fs.require(content.prefer_release(stage, candidate, bundle=False) == stage,
+                       "extfd release update pending")
     elif config["delivery"] == "supplied":
         # No authoritative input is available here. Check the last committed
         # fingerprint and permissions only; never adopt a changed local file.

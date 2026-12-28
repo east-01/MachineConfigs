@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import stat
 
-VERSION = "0.2.1"
+VERSION = "0.3.0"
 RUNTIME_FILES = ("VERSION", "extfd.py", "extfd_api.py", "extfd_content.py", "extfd_fs.py",
                  "extfd_deploy.py", "extfd_store.py", "extfd_win.py")
 

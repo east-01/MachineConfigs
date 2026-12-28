@@ -48,6 +48,8 @@
   ],
   "configuration_excludes": [
     "desktop.setup-launcher",
+    "opencode.agentconfigs",
+    "opencode.uninstall-agentconfigs",
     "os.system-settings",
     "package.amd-software",
     "package.elgato-4k-capture-utility",

@@ -1,10 +1,13 @@
 """Bounded in-memory source staging, pinned snapshots and backup versions."""
 from __future__ import annotations
 
+import ast
 import base64
 from fnmatch import fnmatchcase
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import hashlib
+import json
 from pathlib import Path
 import queue
 import re
@@ -23,6 +26,9 @@ MAX_ENTRIES = 10000
 FILE_TIMEOUT = 30
 TREE_TIMEOUT = 180
 BACKUP = re.compile(r"\d{19}-[a-f0-9]{32}")
+RELEASE_FILES = ("VERSION", "extfd.py", "extfd_api.py", "extfd_content.py", "extfd_deploy.py",
+                 "extfd_fs.py", "extfd_store.py", "extfd_win.py")
+RELEASE_MANIFEST = "extfd-release.json"
 WORKERS = threading.BoundedSemaphore(4)
 T = TypeVar("T")
 
@@ -54,6 +60,7 @@ class Stage:
 
     files: dict[str, bytes] = field(default_factory=dict, repr=False)
     directories: list[str] = field(default_factory=list)
+    release: bool = False
 
     def fingerprints(self, store: Store, secret: bool) -> dict[str, str]:
         """Generate the complete authoritative file manifest."""
@@ -61,20 +68,78 @@ class Stage:
 
     def document(self) -> dict:
         """Serialize a reviewed non-confidential snapshot."""
-        return {"files": {name: pack(data) for name, data in self.files.items()},
-                "directories": self.directories}
+        document = {"files": {name: pack(data) for name, data in self.files.items()},
+                    "directories": self.directories}
+        if self.release:
+            document["release"] = "extfd-v1"
+        return document
+
+
+def release_version(stage: Stage) -> str:
+    """Validate the fixed standalone runtime without executing publisher code."""
+    if stage.directories or set(stage.files) != set(RELEASE_FILES):
+        raise Refused("incomplete or unexpected extfd release files")
+    raw = stage.files["VERSION"].strip()
+    if not re.fullmatch(rb"(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}", raw):
+        raise Refused("invalid extfd release version")
+    version = raw.decode("ascii")
+    for name, data in stage.files.items():
+        if not data or len(data) > 1024 * 1024:
+            raise Refused("invalid extfd release member size")
+        if name == "VERSION":
+            continue
+        try:
+            tree = ast.parse(data.decode("utf-8"), filename=name, feature_version=(3, 9))
+            compile(tree, name, "exec", dont_inherit=True)
+        except (SyntaxError, ValueError, RecursionError) as exc:
+            raise Refused(f"invalid Python in extfd release: {name}") from exc
+        if name in ("extfd.py", "extfd_api.py"):
+            key, expected = ("VERSION", version) if name == "extfd.py" else ("API_VERSION", 1)
+            values = [node.value for node in tree.body if isinstance(node, ast.Assign)
+                      and any(isinstance(t, ast.Name) and t.id == key for t in node.targets)]
+            if (len(values) != 1 or not isinstance(values[0], ast.Constant)
+                    or type(values[0].value) is not type(expected) or values[0].value != expected):
+                raise Refused(f"incompatible extfd release: {key}")
+    return version
+
+
+def release_manifest(stage: Stage) -> bytes:
+    """Canonical publisher record. The configured publisher directory must be trusted."""
+    doc = {"format": 1, "api": 1, "version": release_version(stage),
+           "sha256": {name: hashlib.sha256(data).hexdigest() for name, data in stage.files.items()}}
+    return (json.dumps(doc, sort_keys=True, indent=2) + "\n").encode("ascii")
+
+
+def prefer_release(pinned: Stage, candidate: Stage, *, bundle: bool) -> Stage:
+    """A trusted pin is the version floor; never silently reuse a release number."""
+    old = tuple(map(int, release_version(pinned).split(".")))
+    new = tuple(map(int, release_version(candidate).split(".")))
+    if new < old:
+        if bundle and pinned.release:
+            return pinned
+        raise Refused("older extfd release refused; newer local pin retained")
+    if new == old and candidate.files != pinned.files:
+        raise Refused("changed extfd release with the same version refused")
+    return candidate
 
 
 def load_pin(store: Store, entry: dict) -> Stage:
     """Read only the registered immutable snapshot, even if its source changed."""
     data = store.read(store.path(entry, entry["pin"]))
+    release = "release" in data
+    if release:
+        require(data.pop("release") == "extfd-v1" and not store.system and entry["config"]["source"]
+                and entry["config"]["kind"] == "directory", "invalid extfd release pin")
     require(set(data) == {"files", "directories"} and type(data["files"]) is dict
             and type(data["directories"]) is list, "invalid snapshot")
     tree = entry["config"]["kind"] == "directory"
     require(tree or (set(data["files"]) == {"."} and not data["directories"]), "invalid file pin")
     for member in list(data["files"]) + data["directories"]:
         relative(member, tree)
-    return Stage({name: unpack(value) for name, value in data["files"].items()}, data["directories"])
+    stage = Stage({name: unpack(value) for name, value in data["files"].items()}, data["directories"], release)
+    if release:
+        release_version(stage)
+    return stage
 
 
 def supplied(stream: BinaryIO, length: Optional[int], allow_empty: bool) -> Stage:
@@ -191,6 +256,34 @@ def stage_source(root: Path, tree: bool, system: bool, timeout: Optional[float],
     if timeout is None:
         timeout = TREE_TIMEOUT if tree else FILE_TIMEOUT
     return bounded(read_twice, timeout)
+
+
+def read_runtime(root: Path) -> Stage:
+    """Read only the runtime allowlist. Never enumerate a publisher's working tree."""
+    files = {}
+    for name in RELEASE_FILES:
+        info = fs.inspect(root / name, False)
+        if not info or not 0 < info.st_size <= 1024 * 1024:
+            raise Refused(f"extfd release unavailable or incomplete: {name}")
+        files[name] = scan(root / name, False, False).files["."]
+    return Stage(files, release=True)
+
+
+def published_release(root: Path, timeout: Optional[float]) -> Stage:
+    """Bound the full SMB read and reject a changing, damaged or unpublished release."""
+    def read() -> Stage:
+        marker = root / RELEASE_MANIFEST
+        info = fs.inspect(marker, False)
+        if not info or info.st_size > 4096:
+            raise Refused("extfd release manifest unavailable; local pin retained")
+        expected = scan(marker, False, False).files["."]
+        stage = read_runtime(root)
+        if (expected != release_manifest(stage) or stage != read_runtime(root)
+                or expected != scan(marker, False, False).files["."]):
+            raise Refused("extfd release changed or does not match its published manifest")
+        return stage
+
+    return bounded(read, TREE_TIMEOUT if timeout is None else timeout)
 
 
 def backup_ids(store: Store, entry: dict) -> list[str]:

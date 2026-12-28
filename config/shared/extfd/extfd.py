@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 import math
 from pathlib import Path
 import re
+import shutil
 import sys
+import unicodedata
 from typing import BinaryIO, Optional
 
 if __name__ == "__main__":
@@ -21,7 +24,7 @@ from extfd_deploy import Deployment
 from extfd_store import (DIGEST, SEGMENT, Store, empty_state, identifier,
                          require, validate)
 
-VERSION = "0.2.1"
+VERSION = "0.3.0"
 WRITERS = ("register", "unregister", "update", "apply", "restore")
 EXIT = {"pending": 1, "conflict": 4, "blocked": 4, "failed": 5, "interrupted": 5}
 
@@ -44,8 +47,8 @@ def parser() -> argparse.ArgumentParser:
         "status": "inspect local records only",
         "check": "inspect actual content without changing it",
         "diff": "preview one resource and ordinary text differences",
-        "update": "retrieve and deploy current authoritative content",
-        "apply": "deploy, optionally using initial or externally supplied content",
+        "update": "deploy current content, including published updates for enrolled extfd releases",
+        "apply": "deploy content, using the local pin for enrolled extfd releases",
         "history": "inspect backups and retired generations",
         "restore": "restore one reviewed backup without advancing the baseline",
     }
@@ -131,6 +134,8 @@ def options(argv: Optional[list[str]]) -> argparse.Namespace:
 def register(store: Store, args: argparse.Namespace) -> dict:
     """Register policies and pin snapshots only on explicit request."""
     old = store.entries.get(args.id)
+    if old and old["pin"] and content.load_pin(store, old).release:
+        raise fs.Refused("use the enrolling installer to manage this extfd release")
     kind = args.kind
     if not kind:
         if old:
@@ -194,7 +199,11 @@ def incoming(store: Store, entry: dict, args: argparse.Namespace, stream: Binary
             raise fs.Refused("external input required")
         return content.supplied(stream, args.length, args.allow_empty)
     elif delivery == "snapshot":
-        return content.load_pin(store, entry)
+        pinned = content.load_pin(store, entry)
+        if pinned.release and args.command != "apply":
+            candidate = content.published_release(Path(config["source"]), args.timeout)
+            return content.prefer_release(pinned, candidate, bundle=False)
+        return pinned
     else:
         path = Path(config["source"])
     return content.stage_source(path, config["kind"] == "directory", store.system, args.timeout,
@@ -246,23 +255,96 @@ def operate(store: Store, rid: str, args: argparse.Namespace, stream: BinaryIO) 
             "members": len(state["files"]), "delivery": config["delivery"]}
     restore = None
     if args.command == "restore":
+        if entry["pin"] and content.load_pin(store, entry).release:
+            raise fs.Refused("cannot restore one module of an extfd release; use apply to repair the complete pin")
         restore, data = content.read_backup(store, entry, args.version)
         stage = content.Stage({restore["member"]: data})
     else:
         stage = incoming(store, entry, args, stream)
     plan = Deployment(store, rid, stage, restore)
-    return plan.execute(args.writing, args.approve, args.ask, args.command == "diff")
+    result = plan.execute(args.writing, args.approve, args.ask, args.command == "diff")
+    if not args.json and args.command in ("update", "apply", "check"):
+        label = config["delivery"]
+        if stage.release:
+            label = "release" if args.command != "apply" else "pinned release"
+            label += " " + stage.files["VERSION"].decode("ascii").strip()
+        elif label == "snapshot" and set(stage.files) == set(content.RELEASE_FILES):
+            version = stage.files["VERSION"].strip()
+            if re.fullmatch(rb"[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}", version):
+                label += " " + version.decode("ascii")
+        result["_delivery"] = label
+    return result
 
 
-def emit(results: list[dict], code: int, structured: bool) -> None:
+def display_path(value: str) -> str:
+    """Keep native separators and printable names, escaping unsafe terminal text."""
+    text = "".join(c if c.isprintable() else ascii(c)[1:-1] for c in value)
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    return text.encode(encoding, "backslashreplace").decode(encoding)
+
+
+def columns(text: str) -> int:
+    """Approximate terminal cells without a third-party width library."""
+    return sum(2 if unicodedata.east_asian_width(c) in ("W", "F") else 1
+               for c in text if not unicodedata.combining(c))
+
+
+def print_list(results: list[dict], width: int) -> None:
+    """Show complete IDs and paths, sharing long directory prefixes on smaller screens."""
+    count = len(results)
+    print(f"{count} registered resource{'s' if count != 1 else ''}")
+    parents = Counter(str(Path(row["destination"]).parent) for row in results)
+    groups = {"": []}
+    for row in results:
+        path = Path(row["destination"])
+        parent = str(path.parent)
+        if parents[parent] > 1:
+            name = path.name
+        else:
+            parent, name = "", row["destination"]
+        groups.setdefault(parent, []).append((row["id"], row["kind"], display_path(name)))
+
+    for parent, rows in groups.items():
+        if not rows:
+            continue
+        print()
+        if parent:
+            print(f"In {display_path(parent)}")
+        label = "Name" if parent else "Destination"
+        id_width = max(len("Resource ID"), max(len(rid) for rid, _, _ in rows))
+        kind_width = max(len("Kind"), max(len(kind) for _, kind, _ in rows))
+        remaining = width - id_width - kind_width - 4
+        stacked = remaining < len(label) or all(columns(name) > remaining for _, _, name in rows)
+        if not stacked:
+            print(f"{'Resource ID':<{id_width}}  {'Kind':<{kind_width}}  {label}")
+            print(f"{'-' * id_width}  {'-' * kind_width}  {'-' * len(label)}")
+        for rid, kind, name in rows:
+            if stacked:
+                print(f"{rid} ({kind})")
+                print(f"    {name}")
+            elif columns(name) > remaining:
+                print(f"{rid:<{id_width}}  {kind}")
+                print(f"    {name}")
+            else:
+                print(f"{rid:<{id_width}}  {kind:<{kind_width}}  {name}")
+
+
+def emit(results: list[dict], code: int, structured: bool, command: Optional[str] = None) -> None:
     """Keep reports machine-readable and escape control characters on terminals."""
     if structured:
         print(json.dumps({"version": VERSION, "exit": code, "results": results}, sort_keys=True))
         return
     if not results:
         print("No matching resources.")
+    elif command == "list" and not code:
+        print_list(results, shutil.get_terminal_size(fallback=(120, 24)).columns)
+        return
+    width = max((len(row["id"]) for row in results if "_delivery" in row), default=0)
     for result in results:
-        print(f"{result.get('id', 'extfd')}: {result['status']}")
+        if "_delivery" in result:
+            print(f"{result['id']:<{width}}  {result['status']:<7}  ({result['_delivery']})")
+        else:
+            print(f"{result.get('id', 'extfd')}: {result['status']}")
         for key, value in result.items():
             if key == "items":
                 for item in value:
@@ -270,7 +352,7 @@ def emit(results: list[dict], code: int, structured: bool) -> None:
                     for line in item.get("diff", "").splitlines():
                         print("    " + ascii(line)[1:-1])
                 continue
-            if key not in ("id", "status") and value is not None:
+            if key not in ("id", "status", "_delivery") and value is not None:
                 text = json.dumps(value, ensure_ascii=True) if not isinstance(value, str) else ascii(value)[1:-1]
                 print(f"  {key}: {text}")
 
@@ -279,9 +361,11 @@ def main(argv: Optional[list[str]] = None, stream: Optional[BinaryIO] = None) ->
     """Process independent resource failures and stop on shared safety errors."""
     results = []
     code = 0
+    command = None
     structured = "--json" in (sys.argv[1:] if argv is None else argv)
     try:
         args = options(argv)
+        command = args.command
         store = Store(args.scope == "system")
         with store.open(args.writing, args.command == "register"):
             ids = [args.id] if args.id else [
@@ -306,7 +390,7 @@ def main(argv: Optional[list[str]] = None, stream: Optional[BinaryIO] = None) ->
     except KeyboardInterrupt:
         results.append({"status": "interrupted"})
         code = 130
-    emit(results, code, structured)
+    emit(results, code, structured, command)
     return code
 
 

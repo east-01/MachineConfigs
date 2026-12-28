@@ -14,11 +14,14 @@ patch `config/shared/extfd` locally. For a reviewed release:
    `python -B -m unittest discover -s tests` there. Review the allowlist in
    `distpy/vendor_extfd.py`, runtime checks in `runner/resources.py` and
    Linux's `approved.py` before changing their version requirements.
-2. From MachineConfigs, run `python -B distpy/vendor_extfd.py Z:\Prog\Scripts\extfd`.
+2. From the reviewed upstream directory, run `python -I -S -B publish_release.py --write`
+   after the tests pass. Verify with `python -I -S -B publish_release.py`.
+   This makes the release available to enrolled clients on their next update.
+3. From MachineConfigs, run `python -B distpy/vendor_extfd.py Z:\Prog\Scripts\extfd`.
    Review **both** the verbatim runtime diff and `distpy/extfd.lock.json`.
    The lock detects changes; its trust comes from reviewing the release.
-3. Validate catalogs, run distribution tests and inspect the archive and
-   manifest. Version 0.2.1 supplies API 1 and reads 0.1.0 and 0.2.0 registrations.
+4. Validate catalogs, run distribution tests and inspect the archive and
+   manifest. Version 0.3.0 supplies API 1 and reads earlier registrations.
    Versions before 0.2.0 cannot interpret source-less pins, file-only ACLs or exclusions.
 
 The builder always stages the locked allowlist, even without external roots.
@@ -31,7 +34,39 @@ It never runs a PATH copy of extfd. `extfd.command` uses the ordinary
 `bin-script` policy and managed PATH. The installed command has its own
 modules, independent of the location or continued existence of `~/mcfg`.
 Windows discovers Python in bootstrap order; Unix follows the existing shim
-conventions. Distribution/command updates are explicit MachineConfigs operations.
+conventions. New distributions update the reviewed runtime independently.
+
+## Standalone command updates
+
+`extfd.command` always builds from the locked repository files. A separate
+`release_source` declares the publisher for the standalone command. The
+Windows and macOS catalog entries derive its path from the target scripts
+root. Linux/WSL profiles may provide an explicit path. This setting is
+restricted to the bundled extfd entry point. It has no build-time network
+dependency. The shim remains a conventional snapshot.
+
+An installer using extfd 0.3.0 or later can convert a source-less snapshot
+to a published release in the same generation. A private authenticated pin
+stores all eight runtime files and the `extfd-v1` release marker. The
+registration records the publisher root. Installation and repair use the
+newer of the reviewed bundle and an existing accepted release. Older 0.2.x
+installers reject a source change (`use --refresh-snapshot`); use a current
+bundle instead of overriding it.
+
+Standalone `update`, `check` and `diff` resolve only the allowlisted files
+and `extfd-release.json`. They reject mismatched hashes, incompatible API,
+changed files under the same version and older versions. A missing or
+inconsistent publisher leaves the existing command intact. A retirement
+that requires checking retained mappings also stops if a release is
+unreachable or pending. The canonical manifest verifies consistency;
+storage access and integrity of the share are the publisher trust boundary.
+The local pin authenticates accepted bytes independently of the publisher.
+
+The command writes its recovery pin after conflict approval and before
+changing runtime files. An interruption can leave a mixed installation.
+Repair the complete pin with `extfd apply machineconfigs.scripts.extfd`
+or the independent `mcfg apply --only extfd.command --full`. Keep deployment
+records, backups and old pins. Updates take effect on the next invocation.
 
 ## Mapping and ownership
 
@@ -40,7 +75,7 @@ The scope, logical ID and destination determine continuity across releases.
 
 | Consumer | extfd responsibility | Retained MachineConfigs behavior |
 |---|---|---|
-| `bin-script` including `mcfg`, `extfd`, `unisonw` | `machineconfigs.scripts.<command>` and `.shim`, preflight together; live unisonw, otherwise pinned | entry validation, platform shim generation and PATH |
+| `bin-script` including `mcfg`, `extfd`, `unisonw` | `machineconfigs.scripts.<command>` and `.shim`, preflight together; live unisonw, optional release updates for extfd, otherwise pinned | entry validation, publisher selection, platform shim generation and PATH |
 | PowerShell, Bash and Zsh snippets; Unix PATH items | snapshot per snippet or `machineconfigs.path.machineconfigs-bin.<shell>` | generated loader, order, startup hooks, Windows registry PATH |
 | SSH config | reviewed, header-prefixed `machineconfigs.ssh.config` snapshot | validate existing Include block before writing; install/verify hook separately |
 | Unison profiles and Windows settings | live overlay and live file respectively | profile-specific export, readiness and authentication |
@@ -209,18 +244,55 @@ rewrite is authorized. If interrupted after the transfer, rerun audit;
 normal metadata enforcement can finish on a user-owned file. Any other
 foreign owner, extra permissions or differing contents require manual review.
 
+## AgentConfigs relocation
+
+The local reference path is `~/Documents/AgentConfigs`. Profiles can insert
+portable folder names below `Documents` via `destination`. The builder and
+runner validate the same syntax. The live source, exclusions, managed pruning
+and `machineconfigs.agentconfigs` ID stay unchanged.
+
+Windows requires `extfd.command` and `windows.clear-apps`. The latter is
+also a [probe prerequisite](execution-pool-and-audit.md): audit, advance
+consent and apply all wait for successful cleanup. The runner checks the
+OneDrive sync policy, effective shell paths, Documents registry values and
+OneDrive environment roots. It uses the literal local profile path and
+refuses redirection, remote drives and reparse points. On macOS, an iCloud
+Documents directory, cloud provider attributes or a device change under
+home stops deployment. Inaccessible locations need manual review. Check
+custom sync roots separately. Standalone updates use the stored absolute
+path and extfd's filesystem checks; they do not run MachineConfigs policy
+checks or follow shell folder settings.
+
+Interactive apply offers a default-no relocation from the old Windows
+Local AppData, macOS Library/Caches or Linux XDG cache path, or another
+approved Documents path. The bundle must have a complete supported
+selection, with no omissions, offline or pre-export flags. A partial
+profile such as Golth can seed a new deployment but cannot switch an
+existing registration. Resolve any pending operations or local changes
+first. Changing source or policy at the same time requires separate review.
+
+The old generation stays active while extfd stages a nonempty live source.
+Consent binds the registration, baseline, destination observations and
+source manifest. The writer repeats preflight under the registry lock.
+Only new files, directories and matching members can be deployed. After
+extfd verifies the copy, the runner checks the complete tree, old managed
+files and destination again. A single registry commit publishes the new
+generation and archives the old entry. The previous files and generation
+history remain intact. No cleanup of old files is automatic.
+
+After an interruption, inspect `extfd status --owner machineconfigs` and
+run `mcfg audit --only agents.configs`. If the old path is active, a matching
+partial copy can be adopted with fresh consent. Unrelated files or different
+bytes at the new location require manual review. An interrupted attempt can
+leave unreferenced generation data; never delete registry files to retry.
+
 ## AgentConfigs and OpenCode
 
-The cache is outside the default sync folders. Verify custom Unison roots
-before enabling it. Build and runtime use case-insensitive basename filters
-at all depths; unrelated or excluded files are preserved. The installed
-Windows CLI reported OpenCode v2.6.7. The V2 [instructions](https://opencode.ai/docs/rules)
-and [skills](https://opencode.ai/docs/skills) references describe global
-`~/.config/opencode/AGENTS.md`, project discovery, additive `instructions`
-and explicit `skills` paths. Explicit skills can shadow existing IDs.
-Local discovery, precedence and safe merging with existing user settings
-still need an isolated client test. Integration is deferred; no global or
-project instructions, plugin, MCP server or credential settings are changed.
+Verify custom Unison roots before enabling the local deployment. Build and
+runtime use case-insensitive basename filters at all depths; unrelated or
+excluded files are preserved. The separately selectable [OpenCode consumer](opencode-agentconfigs.md)
+checks the active registration and points directly at this same destination.
+User-owned OpenCode settings stay outside the extfd registry.
 
 ## Verification record
 
@@ -292,3 +364,57 @@ configurations. Read-only inspection with the new code and the installed
 permission changes pending. Live directory reads completed within the
 new deadline. All 27 selected pins resolved. No production apply or
 redelivery was performed.
+
+### AgentConfigs destination checks, 2026-12-27
+
+On Windows 11 x64 build 26300 with CPython 3.13.17, catalog validation
+passed for 134 configurations. From `distpy/tests`, the build venv ran:
+
+- `python -B -m unittest test_build test_runner test_partial_build test_windows
+  test_unattended.EngineTests test_unattended.StageTests test_migration_integration
+  test_serverbackups_integration test_extfd_integration`: 276 passed.
+- `python -B -m unittest test_windows_consumers -k onedrive`: 10 passed.
+- Final overlapping rerun of `test_extfd_integration test_runner
+  test_partial_build.PartialBuildTests.test_complete_laptop_archive_and_installed_migration_discovery`:
+  124 passed, including redirection after approval and bundled runner checks.
+
+The laptop's shell and registry paths passed the read-only destination
+checks. The current AppData registration matched the proposed mapping
+apart from its destination. Relocation, refusal, interrupted publication,
+retry, history retention and standalone updates were exercised in
+disposable storage. OneDrive cleanup and macOS cloud indicators were
+simulated. No native macOS or Linux run or live relocation was performed.
+
+### extfd 0.2.2 listing, 2026-12-27
+
+The standalone CLI formats registered destinations for the terminal.
+MachineConfigs vendors that implementation unchanged. `list --json`
+retains absolute destinations and ID order. No registration migration is
+needed for this display change.
+
+On Windows 11 x64 with CPython 3.13.17, standalone discovery passed 69 tests
+with one Unix-only skip. From `distpy/tests`, the build venv ran `python -B
+-m unittest test_build test_extfd_integration test_partial_build
+test_linux_privileged_probes test_script_sources`: 119 passed. Catalog
+validation passed for 134 configurations. All eight runtime files matched
+the upstream release and lock. Tests used disposable registrations.
+
+### extfd 0.3.0 standalone updates, 2026-12-27
+
+On Windows 11 x64 build 26300 with CPython 3.13.17, standalone discovery
+passed 77 tests with one Unix-only skip. From `distpy/tests`, the build
+venv ran `python -B -m unittest test_build test_extfd_integration
+test_partial_build test_linux_privileged_probes test_script_sources
+test_runner test_windows test_unattended.EngineTests test_unattended.StageTests
+test_migration_integration test_serverbackups_integration`: 304 passed.
+Catalog validation passed for 134 configurations. Both the vendor importer
+and standalone reader verified the published release over the mapped
+drive. All eight files matched the repository copy and lock.
+
+Disposable upgrades using the actual locked 0.2.1 and 0.2.2 runtimes kept
+the same registration generation and advanced the revision from one to
+two. Retrying either old installer preserved 0.3.0. A separate test ran an
+installed command against a synthetic newer release and verified offline
+repair without changing the bundled runtime. No production deployment or
+elevation was performed. Native Linux, WSL, macOS and Python 3.9 execution
+remain unverified.

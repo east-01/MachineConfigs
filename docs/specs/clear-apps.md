@@ -9,6 +9,8 @@ A Windows profile can name the apps it doesn't want, and the next `-Apply` remov
 ## Configuration
 
 `windows.clear-apps`, kind `clear-apps`, Windows only, in the `windows-base` group. `shell.powershell-loader` requires it, because PowerShell's profile lies inside OneDrive while OneDrive redirects Documents (see `windows-target.md`, "OneDrive removal").
+[`agents.configs`](extfd.md#agentconfigs-relocation) requires it before even
+probing the local Documents destination or offering relocation.
 
 Profile settings (`configuration_settings`), both optional:
 

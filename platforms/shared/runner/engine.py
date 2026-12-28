@@ -30,6 +30,17 @@ def _blockers(node: dict, reports: Dict[str, NodeReport]) -> List[str]:
             if dependency in reports and not reports[dependency].satisfied]
 
 
+def _probe_blockers(node: dict, reports: Dict[str, NodeReport]) -> List[str]:
+    """Some observations are safe only after specific dependencies fully converge."""
+    return [key for key in node.get("probe_requires", [])
+            if key not in reports or reports[key].status != CONVERGED]
+
+
+def _not_probed(node: dict, blockers: List[str]) -> NodeReport:
+    return NodeReport(node, BLOCKED, f"blocked by {', '.join(blockers)}; not probed",
+                      action="not attempted", blocked_by=blockers)
+
+
 def plan_only(nodes: Sequence[dict]) -> List[NodeReport]:
     """Dry run: describe the pool without probing or changing anything."""
     reports = []
@@ -93,6 +104,8 @@ def audit(nodes: Sequence[dict], adapter, log: Optional[Log] = None,
             log(f"  probing {node['id']}")
         if node.get("supported") is False:
             report = NodeReport(node, UNSUPPORTED, node.get("detail", ""))
+        elif pending := _probe_blockers(node, reports):
+            report = _not_probed(node, pending)
         else:
             result = _safe_probe(adapter, node)
             blockers = _blockers(node, reports)
@@ -106,7 +119,8 @@ def audit(nodes: Sequence[dict], adapter, log: Optional[Log] = None,
             elif result.status in SATISFIED or not blockers or result.status in (UNSUPPORTED, MANUAL):
                 detail = result.detail
                 if result.status == DRIFT and result.replaceable and node.get("replace_on_drift"):
-                    detail += ("; --apply will offer to repair ownership" if result.ownership_repair
+                    detail += ("; --apply will offer to relocate" if result.relocation
+                               else "; --apply will offer to repair ownership" if result.ownership_repair
                                else "; --apply will offer to replace")
                 report = NodeReport(node, result.status, detail, present=result.present, operations=result.operations)
             else:
@@ -147,7 +161,7 @@ def apply(nodes: Sequence[dict], adapter, interactive: bool = True,
     left = False
 
     def collect() -> Dict[str, Optional[str]]:
-        return _ask_about_edits(nodes, adapter, ask) if interactive and ask is not None else {}
+        return _ask_about_edits(nodes, adapter, ask, reports) if interactive and ask is not None else {}
 
     def leave() -> None:
         _hook(adapter, "leave_attended")
@@ -167,7 +181,7 @@ def apply(nodes: Sequence[dict], adapter, interactive: bool = True,
             # Asked at the end of stage 1; a file edited since then is kept.
             node_ask = lambda item, result: (item["id"] in (answers or {})
                                              and answers[item["id"]] == result.review)
-        report = journal.before(node, _blockers(node, reports)) if journal else None
+        report = journal.before(node, _probe_blockers(node, reports) or _blockers(node, reports)) if journal else None
         if report is None:
             report = _apply_one(node, adapter, reports, interactive, log, node_ask, journal)
         if journal:
@@ -184,11 +198,12 @@ def _hook(adapter, name: str, *args):
     return method(*args) if method else None
 
 
-def _ask_about_edits(nodes: Sequence[dict], adapter, ask: Ask) -> Dict[str, Optional[str]]:
+def _ask_about_edits(nodes: Sequence[dict], adapter, ask: Ask, reports: Dict[str, NodeReport]) -> Dict[str, Optional[str]]:
     """Questions about edited managed files, before the operator leaves."""
     answers: Dict[str, Optional[str]] = {}
     for node in nodes:
-        if node.get("stage") != 3 or not node.get("replace_on_drift") or node.get("supported") is False:
+        if (node.get("stage") != 3 or not node.get("replace_on_drift") or node.get("supported") is False
+                or _probe_blockers(node, reports)):
             continue
         before = _safe_probe(adapter, node)
         if before.status == DRIFT and before.replaceable and ask(node, before):
@@ -207,6 +222,8 @@ def _apply_one(node: dict, adapter, reports: Dict[str, NodeReport],
                interactive: bool, log: Optional[Log], ask: Optional[Ask] = None, journal=None) -> NodeReport:
     if node.get("supported") is False:
         return NodeReport(node, UNSUPPORTED, node.get("detail", ""), action="none")
+    if pending := _probe_blockers(node, reports):
+        return _not_probed(node, pending)
     before = _safe_probe(adapter, node)
     blockers = _blockers(node, reports)
     verified = journal.history.verified(node) if journal else None
@@ -233,12 +250,13 @@ def _apply_one(node: dict, adapter, reports: Dict[str, NodeReport],
                           action="already in place" if before.status == CONVERGED else "no change",
                           operations=before.operations)
     if (before.status == DRIFT and before.replaceable and node.get("replace_on_drift") and not blockers):
-        kept = "ownership unchanged" if before.ownership_repair else "kept local edits"
+        kept = ("registration unchanged" if before.relocation else
+                "ownership unchanged" if before.ownership_repair else "kept local edits")
         if not interactive or ask is None:
             return NodeReport(node, DRIFT, before.detail, action=f"{kept} (no prompt possible)",
                               operations=before.operations)
         if not ask(node, before):
-            return NodeReport(node, DRIFT, before.detail if before.ownership_repair else "kept local edits (declined)",
+            return NodeReport(node, DRIFT, before.detail if before.ownership_repair or before.relocation else "kept local edits (declined)",
                               action=f"{kept} (declined)", operations=before.operations)
         try:
             outcome = (adapter.deploy_resource(node, True, before.review)
@@ -249,12 +267,14 @@ def _apply_one(node: dict, adapter, reports: Dict[str, NodeReport],
             return NodeReport(node, DRIFT, before.detail, action="refused: review manually")
         if outcome.status != CONVERGED:
             return NodeReport(node, outcome.status, outcome.detail,
-                              action="ownership repair incomplete" if before.ownership_repair else "replacement refused",
+                              action="relocation incomplete" if before.relocation else
+                              "ownership repair incomplete" if before.ownership_repair else "replacement refused",
                               operations=outcome.operations)
         after = Result(CONVERGED) if outcome.verified else _safe_probe(adapter, node)
         return NodeReport(node, after.status if after.status != MISSING else FAILED,
                           "; ".join(filter(None, [after.detail, outcome.detail])),
-                          action="repaired ownership" if before.ownership_repair else "backed up and replaced",
+                          action="relocated; kept previous files" if before.relocation else
+                          "repaired ownership" if before.ownership_repair else "backed up and replaced",
                           present=after.present, operations=outcome.operations)
     if before.status in (UNSUPPORTED, MANUAL, DRIFT) or (
         before.status == FAILED and node.get("reapply_on_failed") is False and not blockers
@@ -301,7 +321,7 @@ def _apply_one(node: dict, adapter, reports: Dict[str, NodeReport],
         return NodeReport(node, status, outcome.detail, action=action, operations=outcome.operations)
     if "restart windows" in outcome.detail.lower():
         return NodeReport(node, MISSING, outcome.detail, action="pending restart")
-    after = Result(CONVERGED, "verified by extfd") if outcome.verified else _safe_probe(adapter, node)
+    after = Result(CONVERGED, "verified by consumer") if outcome.verified else _safe_probe(adapter, node)
     if after.status in SATISFIED or (after.status == MANUAL and after.present):
         return NodeReport(node, after.status, after.detail,
                           action=outcome.detail or "applied", present=after.present, operations=outcome.operations)

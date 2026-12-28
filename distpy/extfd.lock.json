@@ -1,9 +1,9 @@
 {
-  "VERSION": "71015c979ccb0fc8a0be7ca0ae83046ab045cdc2c8faa09fb2f0f7e440f9b4a6",
-  "extfd.py": "61641a9f83c2bbdba17c770f071fef088f654d6806785b88038bcc9f42a11789",
-  "extfd_api.py": "6c1b2d91d3cc55e906b45c9b7fe2cb851d9d61abf7444b8f944b7b06af025403",
-  "extfd_content.py": "eaa1a7d06e6d175e118b70f3f8b323bff048caead434079e79fdf6d443ed6cc9",
-  "extfd_deploy.py": "3d40477caf595abb6da61ea4ae8626cf188c174c2d53e26fa33983facda3e564",
+  "VERSION": "d915cc95d6ca8f47ae297713ed46d4e5c5d99ddd29fc3c61e263bdf305f2b5b0",
+  "extfd.py": "6c3d8570fb7c2a240977db9b196928ca50ad830c4e7ce8b0ff08f2aad23f9414",
+  "extfd_api.py": "3e137d0bf46c203508adb355e6d9a7f62668a3d66ac196318b89b264f7676629",
+  "extfd_content.py": "4eefdd5daec990d9fd6d736a4145c0da8aba0177f0bd6625a8d308022a48937f",
+  "extfd_deploy.py": "1b4f808992585897d82985c16740ae7385f50b1435173195692cf29d8daee508",
   "extfd_fs.py": "5692a589fabaec714e1898b8db2435068f48195e1ef19476b6b3b475d64b6c8e",
   "extfd_store.py": "abe75b6e2003ca3b6e5574345e430cac57db62fc82593f0b39ce1abf078fe1cb",
   "extfd_win.py": "3a1c98e89c13dbb86d5d1cef50ffcd1b24a84548e8694e9910c772c3c4723d4a"
